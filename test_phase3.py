@@ -1,0 +1,717 @@
+"""Tests for Phase 3: hotkey names, preview / metronome, count-in, the focus guard,
+tempo marks and bookmarks, song analysis, humanize profiles, MIDI import and the tray.
+
+Like ``test_design`` these run with the ``offscreen`` Qt platform, so no window is
+shown and no key is ever sent (the window is built with ``RecordingInput``).
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+
+import engine as eng
+import hotkey_ui as H
+import marks as MK
+import midi_ui as MIDIUI
+import profiles as PR
+import storage
+import test_design as base
+import tray as TRAY
+from hud import HudOverlay
+from prefs import Prefs
+
+
+# --------------------------------------------------------------------------
+# Hotkey names
+# --------------------------------------------------------------------------
+
+
+class HotkeyNameTests(unittest.TestCase):
+    def test_every_f_key_names_and_parses_back(self) -> None:
+        for number in range(1, 25):
+            vk = H.VK_F1 + number - 1
+            self.assertEqual(H.key_name(vk), f"F{number}")
+            self.assertEqual(H.parse_key(H.key_name(vk)), vk)
+            self.assertEqual(H.parse_key(f" f{number} "), vk)
+
+    def test_parse_key_rejects_everything_else(self) -> None:
+        for text in ("", None, "F0", "F25", "Q4", "4", "FF4", "F4x"):
+            self.assertIsNone(H.parse_key(text))
+
+    def test_cleaned_keeps_valid_names_and_drops_the_rest(self) -> None:
+        cleaned = H.cleaned({"play": "f9", "stop": "Q4", "pause": "", "theme": None})
+        self.assertEqual(cleaned, {"play": "F9"})
+
+    def test_the_defaults_are_eight_distinct_f_keys(self) -> None:
+        self.assertEqual(len(H.DEFAULTS), 8)
+        self.assertEqual({H.parse_key(text) for text in H.DEFAULTS.values()},
+                         {H.VK_F1 + n for n in range(2, 10)})        # F3..F10
+        self.assertEqual(H.DEFAULTS["play"], "F4")                   # V1's keys did not move
+        self.assertEqual(H.DEFAULTS["stop"], "F5")
+        self.assertEqual(H.DEFAULTS["pause"], "F3")
+        self.assertEqual(H.DEFAULTS["suspend"], "F8")
+        self.assertEqual(H.DEFAULTS["theme"], "F9")
+        self.assertEqual(H.DEFAULTS["panic"], "F6")                  # V2 additions
+        self.assertEqual(H.DEFAULTS["hud_edit"], "F10")
+
+    def test_a_letter_is_rejected_and_the_dialog_says_why(self) -> None:
+        dialog = H.KeyCaptureDialog("play")
+        dialog.show()
+        QTest.keyClick(dialog, Qt.Key.Key_U)                   # a piano note, not a hotkey
+        self.assertIsNone(dialog.vk)
+        self.assertIn("F1", dialog.hint.text())
+        self.assertIn("piano", dialog.hint.text())
+        QTest.keyClick(dialog, Qt.Key.Key_F11)                  # the next F-key still works
+        self.assertEqual(dialog.vk, H.VK_F1 + 10)
+        dialog.close()
+
+    def test_the_manager_queues_runtime_bindings_and_keeps_them(self) -> None:
+        import main as MAIN
+        manager = MAIN.HotkeyManager({"play": H.parse_key("F11")})
+        self.assertEqual((manager._vk["play"], manager._vk["stop"]), (0x7A, 0x74))
+        self.assertEqual(len(manager._ids), len(H.DEFAULTS))
+        manager.set_bindings({"play": H.parse_key("F12"), "stop": 0})  # 0 is ignored
+        self.assertEqual(manager._pending, {"play": (0, 0x7B)})        # (modifiers, virtual key)
+        manager.set_bindings({"hud": (H.SAFE_MODS, H.parse_key("F7"))})  # Ctrl+Alt+F7
+        self.assertEqual(manager._pending, {"hud": (H.SAFE_MODS, 0x76)})
+        self.assertIsNone(manager._thread)                             # nothing was registered
+
+
+# --------------------------------------------------------------------------
+# Preferences helpers
+# --------------------------------------------------------------------------
+
+
+class PrefsPhase3Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.prefs = Prefs(QSettings(str(self.tmp / "p.ini"), QSettings.Format.IniFormat))
+
+    def test_flags_texts_and_key_bindings_round_trip(self) -> None:
+        self.assertFalse(self.prefs.flag("demo/on"))
+        self.assertTrue(self.prefs.flag("demo/on", True))
+        self.prefs.set_flag("demo/on", True)
+        self.assertTrue(self.prefs.flag("demo/on"))
+        self.assertEqual(self.prefs.text("demo/name", "none"), "none")
+        self.prefs.set_text("demo/name", "hello")
+        self.assertEqual(self.prefs.text("demo/name", "none"), "hello")
+        self.assertEqual(self.prefs.key_binding("play", "F4"), "F4")
+        self.prefs.set_key_binding("play", "F9")
+        self.assertEqual(self.prefs.key_binding("play", "F4"), "F9")
+
+
+# --------------------------------------------------------------------------
+# Tempo marks and bookmarks
+# --------------------------------------------------------------------------
+
+
+class MarksExtrasTests(unittest.TestCase):
+    def test_extras_round_trip_keeps_other_headers(self) -> None:
+        marks = [MK.tempo(0, 120), MK.bookmark(10, "Verse"), MK.tempo(20, 90.5, "chorus")]
+        extras = MK.to_extras({"category": "Pop", "bpm": "120.5"}, marks)
+        self.assertEqual((extras["category"], extras["bpm"]), ("Pop", "120.5"))
+        back = MK.from_extras(extras)
+        self.assertEqual([(m.kind, m.offset) for m in back],
+                         [(m.kind, m.offset) for m in MK.normalize(marks)])
+
+    def test_marks_clamp_to_the_end_of_the_sheet(self) -> None:
+        marks = MK.normalize([MK.tempo(0, 120), MK.bookmark(99, "End")], 5)
+        self.assertEqual([m.offset for m in marks], [0, 5])
+
+    def test_tempo_changes_for_playback(self) -> None:
+        marks = [MK.tempo(0, 120), MK.tempo(8, 60)]
+        self.assertEqual(MK.tempo_changes_for(marks, 8), ((0, 250), (8, 500)))
+        self.assertEqual(MK.tempo_changes_for(marks, 8, start=8), ((0, 500),))
+        self.assertEqual(MK.encode([]), "")
+
+
+# --------------------------------------------------------------------------
+# The main window: extras, tempo marks, count-in, preview and the guard
+# --------------------------------------------------------------------------
+
+
+class WindowPhase3Tests(base.WindowTestCase):
+    def _wait(self, cond, timeout: float = 5.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.pump()
+            if cond():
+                return
+            time.sleep(0.01)
+        self.fail("the engine did not reach the expected state in time")
+
+    def test_mirror_case_keeps_a_note_the_piano_has(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("u u")                           # E4: no black key above it
+        win.delay_spin.setValue(35)
+        win.human_spin.setValue(0)
+        win.strum_spin.setValue(0)
+        win.invert_check.setChecked(True)
+        win.play()
+        self._wait(lambda: self.engine.state != eng.STOPPED)
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        self.pump(3)
+        downs = [ch for _t, kind, ch in self.backend.log if kind == "down"]
+        self.assertEqual(downs, ["u", "u"])                     # not the dead uppercase U
+
+    def test_tempo_marks_become_play_settings(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a")
+        win.div_combo.setCurrentText("8")
+        win._marks = [MK.tempo(0, 120), MK.tempo(4, 60)]
+        self.assertEqual(win._settings_from_ui().tempo_changes, ((0, 250), (4, 500)))
+        win.div_combo.setCurrentText("16")
+        self.assertEqual(win._settings_from_ui().tempo_changes, ((0, 125), (4, 250)))
+
+    def test_slice_settings_keep_only_the_marks_inside(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c")
+        win.div_combo.setCurrentText("8")
+        win._marks = [MK.tempo(0, 120), MK.tempo(4, 60), MK.tempo(12, 240)]
+        self.assertEqual(win.slice_settings(4, 8).tempo_changes, ((0, 500),))
+        self.assertEqual(win.slice_settings(0, 100).tempo_changes, ((0, 250), (4, 500), (12, 125)))
+        self.assertEqual(win.slice_settings().tempo_changes, ((0, 250), (4, 500), (12, 125)))
+
+    def test_marks_and_the_profile_round_trip_through_a_song(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win._marks = [MK.tempo(0, 150), MK.bookmark(2, "Bridge")]
+        win.human_spin.setValue(23)
+        win.strum_spin.setValue(17)
+        win.chord_check.setChecked(False)
+        song = win._song_from_ui("General")
+        extras = song.extras
+        self.assertEqual(extras["marks"], MK.encode(win._marks))     # readable header lines
+        self.assertNotIn("profile", extras)                          # 23/17 is no preset
+        self.assertEqual(extras["strum_on"], "0")
+        self.assertEqual(PR.from_extras(extras)[0], "")
+        win.editor.setPlainText("c d e f")         # the marks clamp to the new text
+        win._marks = []
+        win.chord_check.setChecked(True)
+        win.apply_song_extras(song)
+        self.assertEqual([(m.kind, m.offset) for m in win._marks],
+                         [("tempo", 0), ("bookmark", 2)])
+        self.assertFalse(win.chord_check.isChecked())
+        self.assertEqual(win.marks_list.count(), 2)
+        self.assertEqual(win.profile_combo.currentText(), PR.CUSTOM)
+        self.assertIn("Bridge", win.marks_list.item(1).text())
+
+    def test_builtin_profiles_leave_the_switches_alone(self) -> None:
+        win = self.make()
+        win.chord_check.setChecked(False)
+        win.profile_combo.setCurrentIndex(2)                        # Concert Pianist
+        self.assertEqual((win.human_spin.value(), win.strum_spin.value()), (32, 22))
+        self.assertFalse(win.chord_check.isChecked())               # it had no toggles to apply
+
+    def test_count_in_runs_three_two_one_then_plays(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")   # long enough to still be playing
+        self.assertFalse(win.start_count_in())                      # the switch is off by default
+        win.count_check.setChecked(True)
+        self.assertFalse(win.start_count_in())                      # the HUD is hidden
+        win.hud.show()
+        self.assertTrue(win.start_count_in())
+        self.assertEqual((win._count_left, win._counting, win.hud._count_in), (3, True, 3))
+        win._count_tick()
+        self.assertEqual((win._count_left, win.hud._count_in), (2, 2))
+        win._count_tick()
+        self.assertEqual((win._count_left, win.hud._count_in), (1, 1))
+        win._count_tick()
+        self.assertEqual((win._counting, win.hud._count_in), (False, 0))
+        self._wait(lambda: self.engine.state != eng.STOPPED)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_default_saves_do_not_write_a_profile_line(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d")
+        self.assertNotIn("profile", win._song_from_ui("General").extras)
+
+    def test_stop_cancels_the_count_in(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c")
+        win.count_check.setChecked(True)
+        win.hud.show()
+        self.assertTrue(win.start_count_in())
+        self.assertTrue(win._count_timer.isActive())
+        win.stop()
+        self.assertFalse(win._counting or win._counted)
+        self.assertFalse(win._count_timer.isActive())
+        self.assertEqual(win.hud._count_in, 0)
+        self.assertEqual(self.engine.state, eng.STOPPED)             # nothing ever started
+
+    def test_queue_and_selection_also_run_the_count_in(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d")
+        win.count_check.setChecked(True)
+        win.hud.show()
+        win.queue_panel.add([self.songs[0].stem])
+        win.play_queue()
+        self.assertTrue(win._counting)                              # it waits for the 3-2-1
+        self.assertEqual(self.engine.state, eng.STOPPED)
+        win.cancel_count_in()
+        win._play_from("cursor")
+        self.assertTrue(win._counting)
+        self.assertEqual(self.engine.state, eng.STOPPED)
+        win.cancel_count_in()
+
+    def test_a_hand_edited_volume_does_not_stop_startup(self) -> None:
+        win = self.make(audio__volume="loud")
+        self.assertEqual(win.volume_slider.value(), 70)
+
+    def test_the_metronome_follows_tempo_changes(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        win.div_combo.setCurrentText("8")
+        fake = _FakeAudio()
+        win._audio = fake
+        win._silent(win.metro_check, lambda: win.metro_check.setChecked(True))
+        bpm = eng.ms_to_bpm(250, 8)
+        win.metro_follow(SimpleNamespace(delay_ms=250))
+        self.assertEqual(fake.mixer.calls, [(True, round(bpm, 2), 4)])
+        win.metro_follow(SimpleNamespace(delay_ms=250))             # same tempo: no new call
+        self.assertEqual(len(fake.mixer.calls), 1)
+        win.metro_follow(SimpleNamespace(delay_ms=500))
+        self.assertEqual(len(fake.mixer.calls), 2)
+        self.assertEqual(fake.mixer.calls[-1][1], round(eng.ms_to_bpm(500, 8), 2))
+
+    def test_a_tempo_mark_added_during_a_run_is_heard_at_once(self) -> None:
+        win = self.make()
+        sheet = "c d e f g a b c d e f g a b c d e f g a b c d e f g a b"
+        win.editor.setPlainText(sheet)
+        win._recalc_stats()
+        win.bpm_spin.setValue(240)
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win.editor.set_cursor(0)
+        win.add_tempo_mark()
+        self._wait(lambda: win._plan is not None and bool(win._plan.step_delay_ms)
+                   and abs(eng.ms_to_bpm(win._plan.step_delay_ms[0], 4) - 240) < 1, 8.0)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_formatting_keeps_marks_on_the_same_notes(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win._marks = MK.normalize([MK.tempo(12, 240)], len(win.editor.toPlainText()))
+        with mock.patch("ui.QInputDialog.getInt", return_value=(4, True)):
+            win._format_steps()
+        [mark] = win._marks
+        self.assertEqual(win.editor.toPlainText()[mark.offset], "b")   # still the second 'b'
+        win._marks = []
+
+    def test_metronome_starts_at_the_songs_first_tempo(self) -> None:
+        win = self.make()
+        win._audio = _FakeAudio()
+        win._switch = None
+        win.metro_check.setChecked(True)
+        win._marks = [MK.tempo(0, 120)]
+        win.editor.setPlainText("c d e f")
+        win._recalc_stats()
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        self.assertGreaterEqual(win._audio.mixer.restarts, 1)
+        self.assertAlmostEqual(win._metro_bpm, 120.0, delta=0.5)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        win._audio = None
+        win._marks = []
+
+    def test_starts_are_ignored_while_the_count_in_runs(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.count_check.setChecked(True)
+        win.hud.show()
+        self.assertTrue(win.start_count_in(win._play_now))
+        win.play()                                                 # F4 again: ignored
+        win.play_queue()
+        win._play_from("cursor")
+        self.assertTrue(win._counting)
+        self.assertEqual(self.engine.state, eng.STOPPED)            # nothing started yet
+        win.cancel_count_in()
+
+    def test_a_placeholder_sheet_never_starts_a_count_in(self) -> None:
+        win = self.make()
+        win.count_check.setChecked(True)
+        win.hud.show()
+        win.tabs.setCurrentIndex(1)                                # the untouched placeholder tab
+        win.play()
+        self.assertFalse(win._counting)
+        self.assertIn("Empty", win._diag_text)
+
+    def test_clearing_the_sheet_clears_the_analysis(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("[ceg] d e")
+        win._recalc_stats()
+        self.assertIn("(", win.stat_difficulty.text())
+        win.editor.setPlainText("")
+        win._recalc_stats()
+        self.assertIn("0/100", win.stat_difficulty.text())
+        self.assertIn("0.0", win.stat_peak.text())
+
+    def test_loading_a_song_refreshes_the_analysis(self) -> None:
+        import song_stats as SS
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win._recalc_stats()
+        song = storage.SongData(sheet="c d e f", delay_ms=300, extras={"marks": "t@0=60"})
+        win.apply_song_extras(song)
+        expected = win._fmt_duration(SS.analyze(song.sheet, win._settings_from_ui()).duration_s)
+        self.assertEqual(win.stat_duration.value_text(), expected)
+
+    def test_preview_refuses_to_flip_while_a_run_is_playing(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win._audio = _FakeAudio()
+        win._switch = SimpleNamespace(use_preview=False)
+        win.preview_check.setChecked(True)
+        self.assertFalse(win.preview_check.isChecked())
+        self.assertIn("Stop the run first", win._diag_text)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        win._audio = None
+        win._switch = None
+
+    def test_the_metronome_refuses_to_start_while_a_run_is_playing(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win._audio = _FakeAudio()
+        win.metro_check.setChecked(True)
+        self.assertFalse(win.metro_check.isChecked())
+        self.assertIn("Stop the run first", win._diag_text)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        win._audio = None
+
+    def test_preview_and_metronome_need_the_audio_output(self) -> None:
+        win = self.make()                                          # built without audio (offscreen)
+        win.preview_check.setChecked(True)
+        self.assertFalse(win.preview_check.isChecked())
+        self.assertIn("audio", win._diag_text)
+        win.metro_check.setChecked(True)
+        self.assertFalse(win.metro_check.isChecked())
+        self.assertIn("metronome", win._diag_text.lower())
+
+    def test_the_guard_pauses_before_a_step_is_typed_elsewhere(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b c d e f g a b")
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Notepad"
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PAUSED, 6.0)
+        self.assertEqual([e for e in self.backend.log if e[1] == "down"], [])   # never typed there
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PLAYING)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_the_switch_alone_pauses_until_a_window_is_picked(self) -> None:
+        win = self.make()
+        win.focus_check.setChecked(True)
+        self.assertIn("Pick the game window", win.focus_row.hint.text())
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PAUSED, 6.0)
+        self._wait(lambda: "pick the game window" in win._diag_text.lower(), 2.0)
+        win.focus_target.setText("Roblox")
+        win.on_focus_settings()
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PLAYING)
+        self.assertIn("Keys stop", win.focus_row.hint.text())
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_the_guard_card_explains_when_it_is_off(self) -> None:
+        win = self.make()
+        self.assertIn("whichever window", win.focus_row.hint.text())
+
+    def test_preview_keeps_playing_with_the_guard_on(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        win._audio = _FakeAudio()
+        win._switch = SimpleNamespace(use_preview=True)
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Notepad"
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        for _ in range(4):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.engine.state, eng.PLAYING)      # Preview is keys-only
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        win._audio = None
+        win._switch = None
+
+    def test_a_mid_chord_flip_drops_the_rest_of_the_chord(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("[ceg] [dfa] c d e f g a b c d e f g a b")
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win._focus_timer.stop()                              # only the engine's per-key guard is left
+        win.play()
+        self._wait(lambda: any(e[1] == "down" for e in self.backend.log), 5.0)
+        win._focus._get_foreground = lambda: "Notepad"
+        downs = [e[2] for e in self.backend.log if e[1] == "down"]
+        self._wait(lambda: self.engine.state == eng.PAUSED, 6.0)
+        after = [e[2] for e in self.backend.log if e[1] == "down"]
+        self.assertEqual(after, downs)                       # not even the next chord note
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_a_chord_clicked_away_sends_no_key(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("[ceg] [dfa] [egb] c d e f g a b")
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Notepad"
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PAUSED, 6.0)
+        self.assertEqual([e for e in self.backend.log if e[1] == "down"], [])   # not even one note
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_pausing_twice_never_resumes(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        self.assertTrue(win._engine.set_paused(True))
+        self.assertFalse(win._engine.set_paused(True))          # idempotent under the lock
+        self.assertEqual(self.engine.state, eng.PAUSED)
+        self.assertTrue(win._engine.set_paused(False))
+        self.assertFalse(win._engine.set_paused(False))
+        self.assertEqual(self.engine.state, eng.PLAYING)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_the_guard_never_resumes_a_pause_you_pressed(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win._engine.set_paused(True)
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PAUSED)          # F3 pause is never undone
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_the_timer_explains_the_guard_pause(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.focus_target.setText("Roblox")
+        win.focus_check.setChecked(True)
+        win._focus._get_foreground = lambda: "Notepad"
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PAUSED, 6.0)
+        win.check_focus()                                        # the 100 ms path, no NameError
+        self.assertIn("not the focused window", win._diag_text)
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PLAYING)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_stop_while_paused_ends_the_run(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win._engine.set_paused(True)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+        self.assertFalse(win._engine.set_paused(True))
+
+    def test_focus_guard_pauses_and_resumes(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win.play()
+        self._wait(lambda: self.engine.state == eng.PLAYING)
+        win.focus_check.setChecked(True)
+        win.focus_target.setText("Roblox")
+        win._focus._get_foreground = lambda: "Notepad"
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PAUSED)
+        self.assertIn("not the focused window", win._diag_text)
+        win._focus._get_foreground = lambda: "Roblox Piano"
+        win.check_focus()
+        self.assertEqual(self.engine.state, eng.PLAYING)
+        win.stop()
+        self._wait(lambda: self.engine.state == eng.STOPPED)
+
+    def test_the_guard_does_nothing_while_stopped(self) -> None:
+        win = self.make()
+        win.focus_check.setChecked(True)
+        win.focus_target.setText("Roblox")
+        win._focus._get_foreground = lambda: "Notepad"
+        win.check_focus()                                           # no run to pause
+        self.assertEqual(self.engine.state, eng.STOPPED)
+
+    def test_song_analysis_shows_up_on_the_card(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("[ceg] d f [ab] g")
+        win._recalc_stats()
+        self.assertNotEqual(win.stat_notes.value_text(), "0")
+        self.assertIn("(", win.stat_difficulty.text())
+        self.assertIn("/100", win.stat_difficulty.text())
+        self.assertTrue(win.stat_range.text())
+        self.assertTrue(win.stat_key.text())
+        self.assertIn("notes/s", win.stat_peak.text())
+        self.assertGreater(win.stat_chords.value_text(), "0")
+
+    def test_custom_profiles_save_load_and_apply(self) -> None:
+        win = self.make()
+        win._custom_profiles = [PR.Profile("Mine", 23, 17, (True, False, True))]
+        PR.save(win._folder, win._custom_profiles)
+        self.assertEqual([p.name for p in PR.load(win._folder)], ["Mine"])
+        win._refresh_profiles("Mine")
+        self.assertEqual(win.profile_combo.currentText(), "Mine")
+        win.apply_profile(win.profile_combo.currentIndex())
+        self.assertEqual((win.human_spin.value(), win.strum_spin.value()), (23, 17))
+        self.assertFalse(win.chord_check.isChecked())
+        self.assertIn("Mine", win.profile_combo.itemText(win.profile_combo.count() - 2))
+
+
+# --------------------------------------------------------------------------
+# HUD count-in, the tray and MIDI import
+# --------------------------------------------------------------------------
+
+
+class HudCountInTests(unittest.TestCase):
+    def test_the_count_in_is_shown_and_cleared(self) -> None:
+        hud = HudOverlay()
+        self.addCleanup(hud.deleteLater)
+        hud.resize(920, 380)
+        self.assertEqual(hud._count_in, 0)
+        hud.set_count_in(3)
+        self.assertEqual(hud._count_in, 3)
+        self.assertFalse(hud.grab().isNull())          # it paints without an error
+        hud.set_count_in(0)
+        self.assertEqual(hud._count_in, 0)
+
+
+class _FakeMixer:
+    def __init__(self) -> None:
+        self.calls: list[tuple[bool, float, int]] = []
+        self.restarts = 0
+
+    def set_metronome(self, on: bool, bpm: float, beats: int) -> None:
+        self.calls.append((on, round(float(bpm), 2), beats))
+
+    def restart_metronome(self) -> None:
+        self.restarts += 1
+
+    def all_off(self) -> None:
+        pass
+
+
+class _FakeAudio:
+    """Just enough of AudioOutput for the metronome tests."""
+
+    def __init__(self) -> None:
+        self.mixer = _FakeMixer()
+        self.running = True
+
+    def start(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        pass
+
+    def set_volume(self, volume: float) -> None:
+        pass
+
+
+class TrayTests(unittest.TestCase):
+    def test_building_a_tray_never_raises(self) -> None:
+        icon = TRAY.build(None, "#5aa0ff", {"Quit": lambda: None})
+        if TRAY.available():
+            self.assertIsNotNone(icon)
+        else:
+            self.assertIsNone(icon)                    # offscreen: no tray, no crash
+
+
+class MidiImportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_a_tiny_midi_becomes_a_playable_sheet_through_the_dialog(self) -> None:
+        path = self.tmp / "tiny.mid"
+        path.write_bytes(_midi_file(notes=(60, 64, 67), gap=96, ppq=96))
+        dialog = MIDIUI.MidiDialog(None, self.tmp)
+        self.addCleanup(dialog.deleteLater)
+        dialog.load_path(path)
+        result = dialog.result_data()
+        self.assertIsNotNone(result)
+        self.assertGreater(result.notes, 0)
+        self.assertGreater(result.steps, 0)
+        self.assertTrue(result.sheet.strip())
+        self.assertIn(result.beat_div, (4, 8, 16))
+        self.assertGreater(result.bpm, 0)
+        self.assertEqual(result.title, "tiny")         # the file name, without ".mid"
+        self.assertIn("notes", MIDIUI.summary(result))
+        dialog._insert()                               # Insert hands the conversion over
+
+    def test_a_file_without_notes_is_reported(self) -> None:
+        path = self.tmp / "empty.mid"
+        path.write_bytes(_midi_file(notes=(), gap=96, ppq=96))
+        dialog = MIDIUI.MidiDialog(None, self.tmp)
+        self.addCleanup(dialog.deleteLater)
+        dialog.load_path(path)
+        self.assertIsNone(dialog.result_data())
+
+
+def _vlq(n: int) -> bytes:
+    out = [n & 0x7F]
+    n >>= 7
+    while n:
+        out.insert(0, (n & 0x7F) | 0x80)
+        n >>= 7
+    return bytes(out)
+
+
+def _midi_file(notes: tuple[int, ...] = (60, 64, 67), gap: int = 96, ppq: int = 96) -> bytes:
+    """A one-track MIDI file: a 120 BPM tempo, then ``notes`` on the beat.."""
+    events: list[tuple[int, bytes]] = [(0, b"\xff\x51\x03\x07\xa1\x20")]
+    step = 0
+    for pitch in notes:
+        events.append((step, bytes([0x90, pitch, 0x64])))
+        events.append((step + gap // 2, bytes([0x80, pitch, 0x00])))
+        step += gap
+    events.append((step, b"\xff\x2f\x00"))
+    track = bytearray()
+    last = 0
+    for at, data in sorted(events, key=lambda e: e[0]):
+        track += _vlq(at - last) + data
+        last = at
+    header = (b"MThd" + (6).to_bytes(4, "big") + (0).to_bytes(2, "big")
+              + (1).to_bytes(2, "big") + ppq.to_bytes(2, "big"))
+    return header + b"MTrk" + len(track).to_bytes(4, "big") + bytes(track)

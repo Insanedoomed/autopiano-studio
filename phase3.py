@@ -1,0 +1,865 @@
+"""Phase 3: everything V2 added on top of V1's transport, as a mixin for the main window.
+
+* Preview mode (the sheet plays through the speakers; no key is sent) and the metronome.
+* The 3-2-1 count-in, shown on the HUD before the keys start.
+* The game-focus guard (pause when the game is not the foreground window).
+* Tempo changes and bookmarks stored in the song header (V1 ignores those lines).
+* The song analysis numbers, per-song humanize profiles, MIDI import, the tray icon and
+  editable global hotkeys.
+
+The Windows-only parts (foreground window, hotkey registration, audio device) are isolated
+in ``focus_guard``, ``main.HotkeyManager`` and ``audio``; everything here is ordinary Qt.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+
+import engine as eng
+import focus_guard as fguard
+import game_profiles
+import hotkey_ui
+import marks as mark_mod
+import midi_ui
+import profiles as prof
+import safety
+import song_stats as stats
+import tray as tray_mod
+from engine import PLAYING, STOPPED
+
+if TYPE_CHECKING:
+    from engine import PlaySettings
+    from storage import SongData
+
+
+class Phase3Mixin:
+    """The Phase 3 behaviour (the widgets themselves are built in ``phase3_ui``)."""
+
+    # ---- startup ---------------------------------------------------------------
+
+    def setup_phase3(self) -> None:
+        """Called once at the end of ``MainWindow.__init__`` (every card exists)."""
+        self._marks: list[mark_mod.Mark] = []
+        self._focus = fguard.FocusGuard()
+        self._custom_profiles = prof.load(self._folder)
+        self._profile_items = prof.all_profiles(self._custom_profiles)
+        self._games = game_profiles.load(self._folder)
+        self._hotkey_preset = self._saved_hotkey_preset()
+        self._hotkey_bindings = self._load_bindings(self._hotkey_preset)
+        self._hotkey_banner = ""
+        self._count_left = 0
+        self._counting = False
+        self._counted = False
+        self._count_action = None
+        self._metro_bpm = 0.0
+        self._resume_at: tuple[int, str] | None = None
+        self._play_mode = "cursor"
+        self._tray = None
+        self._phase3_ready = True
+        self._engine.guard = self._focus_ok        # checked before every step sends its keys
+        self._build_phase3_timers()
+        self._restore_phase3()
+        self._refresh_profiles()
+        self._refresh_marks()
+        self._apply_hotkey_bindings()
+        self._sync_hotkey_controls()
+        self._refresh_game_profiles()
+        if not self._safe_mode:
+            self._build_tray()
+        self.update_metronome()
+
+    def _build_phase3_timers(self) -> None:
+        self._count_timer = QTimer(self)
+        self._count_timer.setSingleShot(False)
+        self._count_timer.setInterval(500)
+        self._count_timer.timeout.connect(self._count_tick)
+
+        self._resume_timer = QTimer(self)
+        self._resume_timer.setInterval(30)               # polls until the old run released its keys
+        self._resume_timer.timeout.connect(self._resume_tick)
+
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setInterval(100)               # ten looks a second: pause quickly
+        self._focus_timer.timeout.connect(self.check_focus)
+        self._focus_timer.start()
+
+        self._hotkey_watch = QTimer(self)                # a dead hotkey thread is restarted once
+        self._hotkey_watch.setInterval(2000)
+        self._hotkey_watch.timeout.connect(self._hotkey_watch_tick)
+        if self._hotkeys is not None and getattr(self._hotkeys, "supported", True):
+            self._hotkey_watch.start()
+
+    def _restore_phase3(self) -> None:
+        """Restore the switches saved by the last run (never while a run is playing)."""
+        self.focus_target.setText(self._prefs.text("focus/target"))
+        self.volume_slider.setValue(self._saved_volume())
+        self.count_check.setChecked(self._prefs.flag("play/count_in"))
+        self.focus_check.setChecked(self._prefs.flag("focus/enabled"))
+        self.preview_check.setChecked(self._prefs.flag("audio/preview"))
+        self.metro_check.setChecked(self._prefs.flag("audio/metronome"))
+        self.refresh_focus_hint()
+
+    def _saved_volume(self) -> int:
+        """The saved Preview volume (a hand-edited ini never stops the app from starting)."""
+        try:
+            return min(100, max(0, int(float(self._prefs.text("audio/volume", "70") or 70))))
+        except (TypeError, ValueError):
+            return 70
+
+    # ---- preview + metronome -----------------------------------------------------
+
+    def on_preview(self, on: bool) -> None:
+        """Preview mode: the sheet plays as sound through the speakers (no key is sent)."""
+        if self._engine.state != STOPPED:             # the backend may only swap while stopped
+            self._silent(self.preview_check, lambda: self.preview_check.setChecked(not on))
+            self._prefs.set_flag("audio/preview", not on)
+            self._set_diag("Stop the run first: Preview may only switch while stopped.")
+            return
+        self._prefs.set_flag("audio/preview", on)
+        if self._audio is None or self._switch is None:
+            if on:
+                self._silent(self.preview_check, lambda: self.preview_check.setChecked(False))
+                self._prefs.set_flag("audio/preview", False)
+                self._set_diag("Preview needs the audio output (QtMultimedia); keys still work.")
+            return
+        if self._engine.state != STOPPED:
+            self._engine.stop()                      # the backend may only switch while stopped
+        if on:
+            if not self._audio.running and not self._audio.start():
+                self._silent(self.preview_check, lambda: self.preview_check.setChecked(False))
+                self._prefs.set_flag("audio/preview", False)
+                self._set_diag(self._audio.error or "The audio output could not start.")
+                return
+            self._switch.use_preview = True
+            self._set_diag("Preview on: the sheet plays through the speakers, no key is sent")
+            self.refresh_focus_hint()
+        else:
+            self._switch.use_preview = False
+            self._audio.mixer.all_off()
+            if not self.metro_check.isChecked():
+                self._audio.stop()
+            self._set_diag("Preview off: the keys go to the game again")
+            self.refresh_focus_hint()
+
+    def on_metronome(self, on: bool) -> None:
+        """The metronome clicks one beat per beat; it needs Preview (the audio output)."""
+        if self._engine.state != STOPPED:
+            self._silent(self.metro_check, lambda: self.metro_check.setChecked(not on))
+            self._prefs.set_flag("audio/metronome", not on)
+            self._set_diag("Stop the run first: the metronome may only switch while stopped.")
+            return
+        self._prefs.set_flag("audio/metronome", on)
+        if self._audio is None:
+            if on:
+                self._silent(self.metro_check, lambda: self.metro_check.setChecked(False))
+                self._set_diag("The metronome needs Preview (the audio output).")
+            return
+        if on and not self.preview_check.isChecked():
+            self.preview_check.setChecked(True)      # sound needs the output running
+        if not on and self._audio.running and not self.preview_check.isChecked():
+            self._audio.stop()
+        self.update_metronome()
+        self._set_diag("Metronome on" if on else "Metronome off")
+
+    def _bpm_for(self, delay_ms: float) -> float:
+        """The click loop's BPM for a step delay at the current beat division."""
+        return eng.ms_to_bpm(max(1.0, delay_ms), int(self.div_combo.currentText()))
+
+    def restart_metronome(self) -> None:
+        """Line the metronome's phase up with the start of a run."""
+        if self._audio is not None and self._audio.running and self.metro_check.isChecked():
+            self._audio.mixer.restart_metronome()
+            info = getattr(self, "_play_info", None)
+            plan = getattr(info, "plan", None) if info is not None else None
+            delays = getattr(plan, "step_delay_ms", ()) if plan is not None else ()
+            self._metro_bpm = self._bpm_for(delays[0] if delays else self._settings_from_ui().delay_ms)
+
+    def metro_follow(self, step) -> None:
+        """Keep the clicks at the tempo of the step being played, tempo marks included."""
+        if self._audio is None or not self.metro_check.isChecked():
+            return
+        bpm = self._bpm_for(step.delay_ms)
+        if abs(bpm - self._metro_bpm) > 0.05:            # only when a tempo change was crossed
+            self._metro_bpm = bpm
+            self._audio.mixer.set_metronome(True, bpm, 4)
+
+    def update_metronome(self) -> None:
+        """Keep the metronome in step with the Tempo card (called on every tempo change)."""
+        if not getattr(self, "_phase3_ready", False) or self._audio is None:
+            return
+        if self._engine.state != STOPPED:
+            return                                       # a run's own marks drive the clicks
+        bpm = self._bpm_for(self._settings_from_ui().delay_ms)
+        self._metro_bpm = bpm
+        self._audio.mixer.set_metronome(self.metro_check.isChecked(), bpm, 4)
+
+    def on_volume(self, value: int) -> None:
+        """The Preview / metronome volume (0-100)."""
+        if self._audio is not None:
+            self._audio.set_volume(value / 100.0)
+        if getattr(self, "_phase3_ready", False):
+            self._prefs.set_text("audio/volume", str(int(value)))
+
+    # ---- count-in ----------------------------------------------------------------
+
+    def on_count_in(self, on: bool) -> None:
+        self._prefs.set_flag("play/count_in", on)
+
+    def cancel_count_in(self) -> None:
+        """Cancel a running count-in: Stop, Panic and starting another run all do."""
+        self._count_timer.stop()
+        self._counting = False
+        self._counted = False
+        self._count_action = None
+        self._hud.set_count_in(0)
+
+    def count_in_pending(self) -> bool:
+        """True while a 3-2-1 is running: a second start is ignored, never stacked."""
+        return self._counting
+
+    def start_count_in(self, action=None) -> bool:
+        """3-2-1 on the HUD, then ``action`` starts (the default is Play).
+
+        Play, queue playback and *From cursor / Selection / Loop A-B* all go through
+        here, so the count-in happens before any of them. Stop cancels it.
+        """
+        self.cancel_resume()                            # a new start beats a pending restart
+        if self._counting or self._counted or self._engine.state != STOPPED:
+            return False
+        if not self.count_check.isChecked() or not self._hud.isVisible():
+            return False
+        self._counting = True
+        self._count_left = 3
+        self._count_action = action or getattr(self, "_play_now", self.play)
+        self._hud.set_count_in(3)
+        self._count_timer.start()
+        return True
+
+    def _count_tick(self) -> None:
+        self._count_left -= 1
+        if self._count_left > 0:
+            self._hud.set_count_in(self._count_left)
+            return
+        self._count_timer.stop()
+        self._hud.set_count_in(0)
+        self._counting = False
+        action = self._count_action or getattr(self, "_play_now", self.play)
+        self._count_action = None
+        self._counted = True                       # the action's own start will not count again
+        try:
+            action()
+        finally:
+            self._counted = False
+
+    # ---- game-focus guard ----------------------------------------------------------
+
+    def on_focus_settings(self, *_args) -> None:
+        """Save the guard's switch and the window title it waits for."""
+        on = self.focus_check.isChecked()
+        target = self.focus_target.text().strip()
+        self._focus.enabled = on
+        self._focus.target = target
+        self._prefs.set_flag("focus/enabled", on)
+        self._prefs.set_text("focus/target", target)
+        self.refresh_focus_hint()
+        if on and not target:
+            self._set_diag("Type part of the game window title (or use Pick window).")
+
+    def refresh_focus_hint(self) -> None:
+        """The Game focus card says whether the keys are protected right now."""
+        row = getattr(self, "focus_row", None)
+        if row is None:
+            return
+        on = self.focus_check.isChecked()
+        preview = getattr(self, "_switch", None) is not None and self._switch.use_preview
+        if preview:
+            text = "Preview is on: it keeps playing; Game focus only applies to keys."
+        elif not on:
+            text = "Off: the notes go to whichever window has focus. Pick the game to pause instead."
+        elif not self.focus_target.text().strip():
+            text = "Pick the game window: until then a run pauses instead of typing."
+        else:
+            text = "Keys stop as soon as it notices and the held note is released; it resumes when " \
+                   "you click back."
+        row.hint.setText(text)
+        row.hint.setVisible(True)
+
+    def check_focus(self) -> None:
+        """Pause when the game is not the foreground window, resume when it is back."""
+        if not getattr(self, "_phase3_ready", False):
+            return
+        self._focus.enabled = self.focus_check.isChecked()
+        self._focus.target = self.focus_target.text()
+        if self._switch is not None and self._switch.use_preview:
+            return                                       # Preview sends no key: keys only
+        if self._focus.enabled and not self._focus.target.strip():
+            if self._engine.state == eng.PLAYING:         # switched on but no window picked
+                self._focus.guard_paused = True
+                self._engine.set_paused(True)
+            if self._focus.guard_paused:
+                self._set_diag("Paused: pick the game window for Game focus (or switch it off).")
+            return
+        action = self._focus.check(self._engine.state)
+        if action == fguard.PAUSE:
+            self._engine.set_paused(True)
+            self._set_diag("Paused: the game is not the focused window")
+        elif action == fguard.RESUME:
+            self._engine.set_paused(False)
+            if self._focus.enabled and self._focus.target.strip():
+                self._set_diag("Resumed: the game is focused again")
+            else:
+                self._set_diag("Resumed: Game focus is off again")
+        elif self._focus.guard_paused and self._engine.state == eng.PAUSED:
+            self._set_diag("Paused: the game is not the focused window")   # the key hook paused it
+
+    def _focus_ok(self) -> bool:
+        """Engine guard (playback thread): may this key be sent right now?
+
+        Checked before every key, so after the game loses the focus the rest of the chord is
+        dropped and no note is typed into the clicked window. No Qt widget is touched here.
+        """
+        if self._engine.state != PLAYING:
+            return True
+        if self._switch is not None and self._switch.use_preview:
+            return True                                    # Preview sends no key: keys only
+        if not self._focus.enabled:
+            return True
+        if not self._focus.target.strip():
+            self._focus.guard_paused = True
+            self._engine.set_paused(True)                  # switched on but no window picked
+            return False
+        if self._focus.check(PLAYING) != fguard.PAUSE:
+            return True
+        self._engine.set_paused(True)                  # the UI's 100 ms check shows the message
+        return False
+
+    def pick_focus_window(self) -> None:
+        """Pick the game window by part of its title."""
+        titles = fguard.list_window_titles()
+        if not titles:
+            self._set_diag("No window titles were found (this needs Windows).")
+            return
+        title, ok = QInputDialog.getItem(self, "Game focus",
+                                          "Pause unless this window is focused:", titles, 0, False)
+        if ok and title:
+            self.focus_target.setText(title.strip())
+            self.on_focus_settings()
+
+    # ---- tempo changes and bookmarks -------------------------------------------------
+
+    def _mark_offset(self) -> int:
+        return max(0, self.editor.textCursor().position())
+
+    def add_tempo_mark(self) -> None:
+        """A tempo change at the text cursor, using the Target BPM."""
+        bpm = self.bpm_spin.value()
+        offset = self._mark_offset()
+        self._marks = mark_mod.normalize([*self._marks, mark_mod.tempo(offset, bpm)],
+                                          len(self.editor.toPlainText()))
+        self._after_marks(f"Tempo change at offset {offset}: {bpm:g} BPM (saved with the song)")
+
+    def add_bookmark(self) -> None:
+        """A named place in the sheet, at the text cursor."""
+        label, ok = QInputDialog.getText(self, "Bookmark", "Name this place in the sheet:")
+        if not ok:
+            return
+        offset = self._mark_offset()
+        self._marks = mark_mod.normalize([*self._marks, mark_mod.bookmark(offset, label)],
+                                          len(self.editor.toPlainText()))
+        self._after_marks(f"Bookmark at offset {offset}")
+
+    def remove_mark(self) -> None:
+        row = self.marks_list.currentRow()
+        if not (0 <= row < len(self._marks)):
+            self._set_diag("Select a mark in the list to remove it.")
+            return
+        gone = self._marks.pop(row)
+        kind = "tempo change" if gone.kind == mark_mod.TEMPO else "bookmark"
+        self._after_marks(f"Removed the {kind}")
+
+    def _after_marks(self, message: str) -> None:
+        self._refresh_marks()
+        self._recalc_stats()
+        self.restart_from_marks()                      # a mark changed mid-run is heard at once
+        self._set_diag(message)
+
+    def restart_from_marks(self) -> None:
+        """A mark changed during a run: carry on from the step being played at the new tempo."""
+        info = getattr(self, "_play_info", None)
+        plan = getattr(self, "_plan", None)
+        step = getattr(getattr(self, "_clock", None), "step", None)
+        if info is None or plan is None or step is None or not info.from_editor:
+            return                                     # queue tracks pick the marks up next track
+        if self._engine.state == STOPPED or not plan.steps:
+            return
+        idx = min(max(step.index, 0), len(plan.steps) - 1)
+        self._resume_at = (plan.steps[idx].src_start + self._play_offset, self._play_mode)
+        self._engine.stop()                            # the keys are released; the timer restarts
+        self._resume_timer.start()
+        self._set_diag("Marks changed: carrying on from here at the new tempo.")
+
+    def _resume_tick(self) -> None:
+        if self._resume_at is None:
+            self._resume_timer.stop()
+            return
+        if self._engine.state != STOPPED:
+            return                                     # the old run is still releasing its keys
+        pos, mode = self._resume_at
+        self._resume_at = None
+        self._resume_timer.stop()
+        if mode == "cursor":
+            self.editor.set_cursor(pos)
+        self._play_from_now(mode)
+
+    def cancel_resume(self) -> None:
+        """Stop (or a new start) drops a pending restart after a mark change."""
+        self._resume_at = None
+        self._resume_timer.stop()
+
+    def _refresh_marks(self) -> None:
+        if not getattr(self, "marks_list", None):
+            return
+        self.marks_list.clear()
+        for mark in self._marks:
+            if mark.kind == mark_mod.TEMPO:
+                self.marks_list.addItem(f"Tempo {mark.bpm:g} BPM at offset {mark.offset}")
+            else:
+                self.marks_list.addItem(f"Bookmark '{mark.label}' at offset {mark.offset}")
+        self.marks_list.setCurrentRow(len(self._marks) - 1 if self._marks else -1)
+
+    def _tempo_changes(self) -> tuple[tuple[int, int], ...]:
+        """``PlaySettings.tempo_changes`` from the tempo marks (base delay per offset)."""
+        div = int(self.div_combo.currentText())
+        return mark_mod.tempo_changes_for(getattr(self, "_marks", ()), div)
+
+    def slice_settings(self, start: int = 0, end: int | None = None) -> "PlaySettings":
+        """The UI settings with only the tempo marks inside ``start``..``end`` (a part of the sheet)."""
+        st = self._settings_from_ui()
+        marks = getattr(self, "_marks", ())
+        if not marks:
+            return st
+        div = int(self.div_combo.currentText())
+        return replace(st, tempo_changes=mark_mod.tempo_changes_for(marks, div, start, end))
+
+    # ---- save / load extras ----------------------------------------------------------
+
+    def _humanize_toggles(self) -> list:
+        return [self.human_check, self.chord_check, self.fatigue_check]
+
+    def song_extras(self) -> dict[str, str]:
+        """The header extras V2 adds (V1 ignores them when it loads the file).
+
+        Only a custom profile is written: the V1 presets are matched from the values
+        again when the file loads, so a default save needs no ``profile:`` line.
+        """
+        toggles = tuple(check.isChecked() for check in self._humanize_toggles())
+        found = prof.match(self._profile_items, self.human_spin.value(), self.strum_spin.value(),
+                           toggles)
+        name = found.name if found is not None and not found.builtin else None
+        extras = prof.to_extras({}, name, toggles)
+        return mark_mod.to_extras(extras, self._marks)
+
+    def apply_song_extras(self, song: "SongData") -> None:
+        """Marks and the per-song humanize profile from a loaded song's header."""
+        self._marks = mark_mod.normalize(mark_mod.from_extras(song.extras),
+                                          len(self.editor.toPlainText()))
+        self._refresh_marks()
+        name, toggles = prof.from_extras(song.extras)
+        if toggles is not None:
+            for check, on in zip(self._humanize_toggles(), toggles):
+                self._silent(check, lambda c=check, o=on: c.setChecked(o))
+        self._refresh_profiles(name)
+        self._recalc_stats()                          # the Analysis card follows the new marks
+
+    # ---- per-song humanize profiles -----------------------------------------------------
+
+    def _refresh_profiles(self, selected: str = "") -> None:
+        """List the built-in and custom profiles in the Studio combo."""
+        if not getattr(self, "profile_combo", None):
+            return
+        self._profile_items = prof.all_profiles(self._custom_profiles)
+        names = [p.name for p in self._profile_items] + [prof.CUSTOM]
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItems(names)
+        if not selected:
+            toggles = tuple(check.isChecked() for check in self._humanize_toggles())
+            found = prof.match(self._profile_items, self.human_spin.value(), self.strum_spin.value(),
+                               toggles)
+            selected = found.name if found else prof.CUSTOM
+        index = next((i for i, name in enumerate(names) if name.casefold() == selected.casefold()),
+                     len(names) - 1)
+        self.profile_combo.setCurrentIndex(index)
+        self.profile_combo.blockSignals(False)
+
+    def apply_profile(self, index: int) -> None:
+        """A profile preset changes the humanize / strum values and its own switches."""
+        items = getattr(self, "_profile_items", ())
+        if not (0 <= index < len(items)):
+            return
+        profile = items[index]
+        self.human_spin.setValue(profile.humanize_ms)
+        self.strum_spin.setValue(profile.strum_ms)
+        if profile.toggles is not None:
+            for check, on in zip(self._humanize_toggles(), profile.toggles):
+                check.setChecked(on)
+        self._recalc_stats()
+
+    def save_profile(self) -> None:
+        """Save the current humanize values (and switches) as a named profile."""
+        name, ok = QInputDialog.getText(self, "Save profile", "Name for this humanize profile:")
+        if not ok:
+            return
+        problem = prof.name_error(name)
+        if problem:
+            QMessageBox.warning(self, "Save profile", problem)
+            return
+        clean = name.strip()
+        toggles = tuple(check.isChecked() for check in self._humanize_toggles())
+        self._custom_profiles = [p for p in self._custom_profiles
+                                 if p.name.casefold() != clean.casefold()]
+        self._custom_profiles.append(prof.Profile(clean, self.human_spin.value(),
+                                                   self.strum_spin.value(), toggles))
+        try:
+            prof.save(self._folder, self._custom_profiles)
+        except OSError as exc:
+            self._set_diag(f"Could not save the profile: {exc}")
+            return
+        self._refresh_profiles(clean)
+        self._set_diag(f"Profile '{clean}' saved")
+
+    def delete_profile(self) -> None:
+        """Delete the selected custom profile (built-in ones cannot be deleted)."""
+        index = self.profile_combo.currentIndex()
+        if not (0 <= index < len(self._profile_items)):
+            return
+        profile = self._profile_items[index]
+        if profile.builtin:
+            self._set_diag(f"'{profile.name}' is built in and cannot be deleted.")
+            return
+        answer = QMessageBox.question(self, "Delete profile", f"Delete the profile '{profile.name}'?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._custom_profiles = [p for p in self._custom_profiles
+                                 if p.name.casefold() != profile.name.casefold()]
+        try:
+            prof.save(self._folder, self._custom_profiles)
+        except OSError as exc:
+            self._set_diag(f"Could not save the profiles: {exc}")
+            return
+        self._refresh_profiles()
+        self._set_diag(f"Profile '{profile.name}' deleted")
+
+    # ---- MIDI import -----------------------------------------------------------------
+
+    def _import_midi(self) -> None:
+        """Convert a .mid file into a new sheet (nothing is changed until Insert)."""
+        dialog = midi_ui.MidiDialog(self, self._folder)
+        if dialog.exec() != midi_ui.MidiDialog.DialogCode.Accepted:
+            return
+        result = dialog.result_data()
+        if result is None:
+            return
+        self._apply_import_result(result)
+
+    def _apply_import_result(self, result) -> None:
+        """Put a converted MIDI (or a dropped .mid) into the editor."""
+        self._saved_flags.pop(self.editor.toPlainText().strip(), None)
+        self._loaded_filename = ""
+        self.editor.setPlainText(result.sheet)
+        if result.beat_div in (4, 8, 16):
+            self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(result.beat_div)))
+        self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(result.bpm))
+        self._silent(self.delay_spin, lambda: self.delay_spin.setValue(result.delay_ms))
+        self._set_mode("bpm")
+        self._marks = mark_mod.normalize(result.marks, len(result.sheet))
+        self._refresh_marks()
+        if result.title:
+            self.song_name.setText(result.title[:60])
+        self._recalc_stats()
+        extra = f"; {result.warnings[0]}" if result.warnings else ""
+        self._set_diag(f"MIDI imported: {result.notes} notes, {result.steps} steps, "
+                       f"{result.bpm:g} BPM{extra}")
+
+    # ---- song analysis ------------------------------------------------------------------
+
+    def refresh_song_stats(self, text: str, st: "PlaySettings", parsed=None) -> None:
+        """The Analysis card (pure Python; ``parsed`` saves parsing the sheet twice)."""
+        if not getattr(self, "stat_difficulty", None):
+            return
+        analysis = stats.analyze(text, st, parsed)
+        self.stat_difficulty.setText(f"{analysis.label or '-'}  ({analysis.difficulty:.0f}/100)")
+        self.stat_peak.setText(f"{analysis.peak_nps:.1f} notes/s")
+        self.stat_range.setText(analysis.range_text)
+        self.stat_key.setText(analysis.key_text)
+
+    # ---- tray + hotkeys --------------------------------------------------------------------
+
+    def _build_tray(self) -> None:
+        self._tray = tray_mod.build(self, self.theme.accent, {
+            "Show window": self._tray_show,
+            "Play / pause": self.toggle_pause,
+            "Preview": self._tray_preview,
+            "Quit": QApplication.quit})
+
+    def _tray_show(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _tray_preview(self) -> None:
+        self.preview_check.setChecked(not self.preview_check.isChecked())
+
+    # ---- hotkeys: bindings, the safe preset, and the thread watchdog ---------------
+
+    def _saved_hotkey_preset(self) -> str:
+        preset = self._prefs.text("hotkeys/preset", "default")
+        return preset if preset in hotkey_ui.PRESETS else "default"
+
+    @staticmethod
+    def _binding_key(preset: str, name: str) -> str:
+        """Where a preset's binding lives (the default preset keeps V2's keys)."""
+        return f"hotkeys/{name}" if preset == "default" else f"hotkeys/{preset}/{name}"
+
+    def _load_bindings(self, preset: str) -> dict[str, str]:
+        """A preset's bindings: saved ones, else the preset's defaults (never a surprise)."""
+        defaults = hotkey_ui.preset_bindings(preset)
+        out: dict[str, str] = {}
+        for name, default in defaults.items():
+            raw = self._prefs.text(self._binding_key(preset, name), default) or default
+            out[name] = raw if hotkey_ui.parse_binding(raw) else default
+        return out
+
+    def _store_bindings(self, preset: str, bindings: dict[str, str]) -> None:
+        for name, text in bindings.items():
+            self._prefs.set_text(self._binding_key(preset, name), text)
+
+    def set_hotkey_preset(self, safe: bool) -> None:
+        """Switch between the F-key bindings and the Ctrl+Alt safe preset (both are kept)."""
+        preset = "safe" if safe else "default"
+        if preset == self._hotkey_preset:
+            return
+        self._store_bindings(self._hotkey_preset, self._hotkey_bindings)
+        self._hotkey_preset = preset
+        self._prefs.set_text("hotkeys/preset", preset)
+        self._hotkey_bindings = self._load_bindings(preset)
+        self._apply_hotkey_bindings()
+        self._sync_hotkey_controls()
+        self._set_diag("Safe hotkey preset: Ctrl+Alt+F3-F10 (games keep their F-keys)" if safe
+                       else "Default hotkeys: F3-F10 on their own")
+
+    def _sync_hotkey_controls(self) -> None:
+        toggle = getattr(self, "hotkey_safe_toggle", None)
+        if toggle is not None:
+            self._silent(toggle, lambda: toggle.setChecked(self._hotkey_preset == "safe"))
+        for name, cap in getattr(self, "hotkey_caps", {}).items():
+            cap.setText(self._hotkey_bindings.get(name, hotkey_ui.DEFAULTS[name]))
+
+    def _apply_hotkey_bindings(self) -> None:
+        if self._hotkeys is None or not hasattr(self._hotkeys, "set_bindings"):
+            return
+        self._hotkeys.set_bindings({name: hotkey_ui.parse_binding(text) or (0, 0)
+                                    for name, text in self._hotkey_bindings.items()})
+
+    def change_hotkey(self, name: str) -> None:
+        """Record a new F-key for ``name`` (it is saved and used immediately)."""
+        dialog = hotkey_ui.KeyCaptureDialog(hotkey_ui.ACTION_LABELS.get(name, name), self)
+        if dialog.exec() != hotkey_ui.KeyCaptureDialog.DialogCode.Accepted or dialog.vk is None:
+            return
+        mods = hotkey_ui.SAFE_MODS if self._hotkey_preset == "safe" else 0
+        text = hotkey_ui.binding_name(mods, dialog.vk)
+        taken = next((n for n, bound in self._hotkey_bindings.items()
+                      if n != name and bound == text), "")
+        if taken:
+            self._set_diag(f"{text} is already used by "
+                           f"'{hotkey_ui.ACTION_LABELS.get(taken, taken)}'.")
+            return
+        self._hotkey_bindings[name] = text
+        self._prefs.set_text(self._binding_key(self._hotkey_preset, name), text)
+        self._apply_hotkey_bindings()
+        self._sync_hotkey_controls()
+        self._set_diag(f"'{hotkey_ui.ACTION_LABELS.get(name, name)}' is now {text}")
+
+    def _hotkey_watch_tick(self) -> None:
+        """Restart a dead hotkey thread once; if that fails, say how to get in."""
+        hotkeys = self._hotkeys
+        if hotkeys is None or not getattr(hotkeys, "supported", True):
+            return
+        if hotkeys.is_alive():
+            return
+        if self._hotkey_restarts >= 1:
+            self._hotkey_watch.stop()
+            self._set_hotkey_banner("Hotkeys stopped: restart the app, or start it with --safe-mode")
+            return
+        self._hotkey_restarts += 1
+        safety.shared().hotkey_restarts += 1
+        try:
+            restarted = bool(hotkeys.restart())
+        except Exception as exc:
+            restarted = False
+            self._set_diag(f"Could not restart the hotkeys: {exc}")
+        if restarted:
+            self._set_diag("The hotkey thread had stopped; it was restarted (F3-F10 work again).")
+            self._apply_hotkey_bindings()
+        else:
+            self._hotkey_watch.stop()
+            self._set_hotkey_banner("Hotkeys stopped: restart the app, or start it with --safe-mode")
+
+    def _set_hotkey_banner(self, text: str) -> None:
+        """A headline that survives the normal subtitle updates."""
+        self._hotkey_banner = text
+        if not self._safe_mode:
+            self._update_subtitle(False)
+        self._set_diag(text)
+
+    def panic(self) -> None:
+        """The panic key: stop everything at once and let go of every key."""
+        self.cancel_count_in()
+        self.cancel_resume()
+        self._engine.stop()
+        safety.release_all("panic")
+        if self._audio is not None:
+            self._audio.mixer.all_off()
+        self._set_diag("Panic stop: everything released")
+
+    # ---- per-game profiles ---------------------------------------------------------
+
+    def _refresh_game_profiles(self, select: str = "") -> None:
+        combo = getattr(self, "game_combo", None)
+        if combo is None:
+            return
+        names = [p.name for p in self._games]
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(names or ["(no profiles yet)"])
+        if select and select in names:
+            combo.setCurrentIndex(names.index(select))
+        combo.blockSignals(False)
+        self._update_game_note()
+
+    def _selected_game(self) -> game_profiles.GameProfile | None:
+        combo = getattr(self, "game_combo", None)
+        if combo is None:
+            return None
+        index = combo.currentIndex()
+        if not (0 <= index < len(self._games)):
+            return None
+        return self._games[index]
+
+    def _game_title(self) -> str:
+        """The window title a profile should match: the picked game, or the foreground one."""
+        return self.focus_target.text().strip() or fguard.foreground_title()
+
+    def profile_for_game(self, title: str | None = None) -> game_profiles.GameProfile | None:
+        """The profile that matches the game in the foreground (or the picked window)."""
+        return game_profiles.match(self._games, self._game_title() if title is None else title)
+
+    def _update_game_note(self) -> None:
+        note = getattr(self, "game_note", None)
+        if note is None:
+            return
+        profile = self._selected_game()
+        if profile is None:
+            note.setText("Save a profile to switch tempo, transpose and speed per game.")
+            return
+        bits = [f"window title contains \"{profile.title or '?'}\""]
+        if profile.delay_ms:
+            bits.append(f"{profile.delay_ms} ms")
+        if profile.speed:
+            bits.append(f"{profile.speed:g}x")
+        bits.append(f"transpose {profile.transpose:+d}")
+        if profile.theme:
+            bits.append(f"theme {profile.theme}")
+        note.setText("  \u00b7  ".join(bits))
+
+    def _game_adjusted_settings(self, st):
+        """Apply the matching profile at the start of a run (never while it plays)."""
+        if self._engine.state != STOPPED:
+            return st
+        profile = self.profile_for_game()
+        if profile is None:
+            self._active_game = ""
+            return st
+        self._active_game = profile.name
+        if profile.theme and profile.theme != self.theme.name and \
+                any(t.name == profile.theme for t in self._registry.themes):
+            self._on_theme_clicked(profile.theme)
+        self._set_diag(f"Game profile '{profile.name}' applied")
+        return game_profiles.apply(profile, st)
+
+    def save_game_profile(self) -> bool:
+        """Save the current tempo / transpose / speed as this game's profile."""
+        title = self._game_title()
+        default = (title.split(" - ")[-1] if title else "")[:game_profiles.MAX_NAME] or "Game"
+        name = self._ask_name("Save game profile", "Name for this game profile:", default)
+        if not name.strip():
+            return False
+        others = [p for p in self._games if p.name.casefold() != name.strip().casefold()]
+        problem = game_profiles.name_error(name, others)
+        if problem:
+            QMessageBox.warning(self, "Save game profile", problem)
+            return False
+        st = self._settings_from_ui()
+        profile = game_profiles.clamp(name, title or name.strip(),
+                                      self.trans_combo.currentIndex() - 3, st.delay_ms, st.speed,
+                                      self.theme.name)
+        self._games = others + [profile]
+        try:
+            game_profiles.save(self._folder, self._games)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save game profile", f"Could not save the profile:\n{exc}")
+            return False
+        self._refresh_game_profiles(profile.name)
+        self._set_diag(f"Game profile '{profile.name}' saved (applied when this game is focused)")
+        return True
+
+    def apply_game_profile(self) -> bool:
+        """Put the selected profile's values on the controls (only while stopped)."""
+        if self._engine.state != STOPPED:
+            self._set_diag("Stop the run first: a game profile cannot change a playing sheet.")
+            return False
+        profile = self._selected_game()
+        if profile is None:
+            self._set_diag("Save a game profile first.")
+            return False
+        if profile.delay_ms:
+            self._set_mode("ms")
+            self.delay_spin.setValue(profile.delay_ms)
+        if profile.speed:
+            self.speed_slider.setValue(int(round(profile.speed * 10)))
+        self.trans_combo.setCurrentIndex(profile.transpose + 3)
+        if profile.theme and any(t.name == profile.theme for t in self._registry.themes):
+            self._on_theme_clicked(profile.theme)
+        self._set_diag(f"Game profile '{profile.name}' applied")
+        self._update_game_note()
+        return True
+
+    def delete_game_profile(self) -> bool:
+        profile = self._selected_game()
+        if profile is None:
+            return False
+        if QMessageBox.question(self, "Delete game profile",
+                                f"Delete the game profile '{profile.name}'?") \
+                != QMessageBox.StandardButton.Yes:
+            return False
+        self._games = [p for p in self._games if p.name.casefold() != profile.name.casefold()]
+        try:
+            game_profiles.save(self._folder, self._games)
+        except OSError as exc:
+            self._set_diag(f"Could not save the game profiles: {exc}")
+            return False
+        self._refresh_game_profiles()
+        self._set_diag(f"Game profile '{profile.name}' deleted")
+        return True
+
+    def toggle_hud_edit_hotkey(self) -> None:
+        """The HUD edit-mode hotkey (drag to move, drag the corner to resize)."""
+        button = getattr(self, "hud_edit_btn", None)
+        if button is None:
+            return
+        button.setChecked(not button.isChecked())
+        self._set_diag("HUD edit mode on" if button.isChecked() else "HUD edit mode off")
