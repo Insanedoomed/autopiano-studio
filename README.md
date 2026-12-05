@@ -11,7 +11,14 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 
 ## Download and run (no Python needed)
 
-Grab the latest from **[Releases](https://github.com/Insanedoomed/autopiano-studio/releases/latest)**:
+[**Download AutoPianoStudio.exe**](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio.exe)
+(~58 MiB, Windows 10/11 x64) &nbsp;·&nbsp;
+[portable zip](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio-portable.zip)
+&nbsp;·&nbsp;
+[all releases](https://github.com/Insanedoomed/autopiano-studio/releases)
+
+The link starts the download at once; the same files are listed on the
+**[latest release](https://github.com/Insanedoomed/autopiano-studio/releases/latest)**:
 
 | File | What it is |
 |------|------------|
