@@ -1,3 +1,6 @@
+> **This build does not start. Use [3.0.1](https://github.com/Insanedoomed/autopiano-studio/releases/tag/v3.0.1).**
+> The windowed .exe closes immediately with "Failed to execute script"; 3.0.1 fixes it.
+
 # Auto Piano Studio 3.0.0
 
 The first release you can hand to someone who does not have Python: download one file, double-click,

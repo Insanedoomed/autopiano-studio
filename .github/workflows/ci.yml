@@ -126,6 +126,12 @@ jobs:
             }
             if ($LASTEXITCODE -ne 0) { Write-Error "could not create the release for $tag"; exit 1 }
           }
+          # A draft created for an existing tag can come back as "untagged-...": publishing it would
+          # invent that tag. PATCH it onto the real tag before anything is uploaded.
+          $id = gh release view "$tag" --json databaseId --jq .databaseId
+          if ($LASTEXITCODE -ne 0 -or -not $id) { Write-Error "could not read the release for $tag"; exit 1 }
+          gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -f tag_name="$tag" --silent
+          if ($LASTEXITCODE -ne 0) { Write-Error "could not attach the release to $tag"; exit 1 }
           $actual = gh release view "$tag" --json tagName --jq .tagName
           if ($LASTEXITCODE -ne 0 -or $actual -ne $tag) {
             Write-Error "the release is attached to '$actual', not '$tag'"; exit 1
