@@ -1,0 +1,8 @@
+500
+format: 2
+category: Demo
+bpm: 120
+beat_div: 4
+mode: bpm
+---MUSIC---
+c e g e

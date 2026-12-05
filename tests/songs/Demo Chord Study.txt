@@ -1,0 +1,11 @@
+167
+format: 2
+category: Test
+bpm: 90
+beat_div: 8
+mode: bpm
+humanize: 0
+strum: 0
+spaces: 1
+---MUSIC---
+[ceg] [dfa] [egb] [ceg] [dfa] [egb] [ceg] [dfa]

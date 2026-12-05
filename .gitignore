@@ -1,0 +1,37 @@
+# ---- songs: your personal library at the repo root is never staged ----
+# (root only, so tests/songs/*.txt - the six committed demos - stay tracked)
+/*.txt
+!requirements*.txt
+
+# ---- build output ----
+build/
+dist/
+*.exe
+*.zip
+SHA256SUMS.txt
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/
+
+# ---- logs ----
+*.log
+crash_log.txt
+autopiano.log
+
+# ---- app data written at runtime (see paths.py) ----
+autopiano_settings.ini
+autopiano_library.json
+autopiano_profiles.json
+autopiano_games.json
+autorecovery_state.tmp
+portable.txt
+.demos-installed
+.history/
+Setlists/
+Custom_Themes/
+Backup_Archive/
+Exports/
+.pytest_cache/

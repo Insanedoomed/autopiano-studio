@@ -1,0 +1,16 @@
+# Song files stay byte-for-byte what they are (CRLF legacy files must not be
+# normalised by git, or a byte-identical legacy round trip becomes a diff).
+*.txt -text
+
+# Scripts: keep the Windows line endings Windows expects.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+
+# Everything else: normalise to LF in the repo.
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.spec text eol=lf
