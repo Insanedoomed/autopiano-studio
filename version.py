@@ -10,7 +10,7 @@ and retag; nothing else.
 
 from __future__ import annotations
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
 APP_NAME = "Auto Piano Studio"
 APP_TITLE = f"{APP_NAME} {__version__}"

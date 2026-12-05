@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.1 - 2026
+
+**Fixed: the app did not start.** The windowed 3.0.0 .exe closed before showing a window because
+`main.py` called `safety.attach_log()`, a helper that only existed on the internal `Safety` class; the
+same crash happened from source. Every check missed it because `--selftest` and the tests all returned
+before that line. The module-level wrapper is back, a test now runs the start-up prelude, and CI
+launches the built .exe for ten seconds and fails if it exits on its own.
+
 ## 3.0.0 - 2026
 
 The release that makes Auto Piano Studio something you can hand to someone: one .exe, obvious saving,

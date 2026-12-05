@@ -242,6 +242,11 @@ def configure(folder: Path | str | None = None) -> Safety:
     return _SAFETY
 
 
+def attach_log() -> Path | None:
+    """Send print/traceback output to ``autopiano.log`` (windowed .exe only)."""
+    return _SAFETY.attach_log()
+
+
 def register_input(backend: Any) -> Any:
     return _SAFETY.register_input(backend)
 

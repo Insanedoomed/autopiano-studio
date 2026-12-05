@@ -1114,5 +1114,37 @@ class ImportAndSelftestTests(unittest.TestCase):
         self.assertFalse((REPO / "autorecovery_state.tmp").exists())
 
 
+class StartupPreludeTests(unittest.TestCase):
+    """What ``main()`` runs before it builds the window must exist and work.
+
+    3.0.0 shipped with a crash here: ``main.py`` called ``safety.attach_log()``, but
+    ``safety.py`` only had the ``Safety.attach_log`` method, and every test (and
+    ``--selftest``) returned before this code ran.
+    """
+
+    def test_main_only_calls_safety_functions_that_safety_exposes(self) -> None:
+        import ast
+        tree = ast.parse((REPO / "main.py").read_text(encoding="utf-8"))
+        used = {node.attr for node in ast.walk(tree)
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "safety"}
+        self.assertTrue(used, "main.py no longer calls safety.* - update this test")
+        missing = sorted(name for name in used if not hasattr(safety, name))
+        self.assertEqual(missing, [],
+                         f"main.py calls safety.{missing[0] if missing else ''}() but safety.py "
+                         "has no such module-level function")
+
+    def test_the_startup_prelude_runs_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            safety.configure(tmp)
+            try:
+                safety.install()
+                self.assertIsNone(safety.attach_log())          # not frozen: no redirect
+                self.assertEqual(safety.shared().log_path().parent, Path(tmp))
+                self.assertIn(version.version_text(), safety.diagnostics())
+            finally:
+                safety.configure(None)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -74,6 +74,22 @@ jobs:
           if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Error "portable --selftest timed out"; exit 1 }
           if (Test-Path "$env:TEMP\AutoPianoStudio-selftest.log") { Get-Content "$env:TEMP\AutoPianoStudio-selftest.log" }
           if ($p.ExitCode -ne 0) { Write-Error "portable --selftest failed with $($p.ExitCode)"; exit 1 }
+      - name: Launch the onefile exe once (it must open, not crash)
+        shell: pwsh
+        run: |
+          # --selftest returns before the window code runs, so it cannot see a broken start-up
+          # prelude (that is how 3.0.0 shipped with a crash on launch). Launch it for real.
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:AUTOPIANO_DATA_DIR = Join-Path $env:RUNNER_TEMP "launch-data"
+          $p = Start-Process -FilePath "dist\AutoPianoStudio.exe" -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            if (Test-Path "$env:AUTOPIANO_DATA_DIR\crash_log.txt") { Get-Content "$env:AUTOPIANO_DATA_DIR\crash_log.txt" }
+            Write-Error "the exe exited on its own (code $($p.ExitCode)) instead of opening a window"
+            exit 1
+          }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "the exe was still running after 10 s"
       - name: Write SHA256SUMS.txt
         shell: pwsh
         run: |

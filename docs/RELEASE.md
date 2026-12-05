@@ -1,7 +1,7 @@
 # Publishing a release
 
-The repository is live at <https://github.com/Insanedoomed/autopiano-studio> and 3.0.0 is published at
-<https://github.com/Insanedoomed/autopiano-studio/releases/tag/v3.0.0>. CI builds every `v*` tag into a
+The repository is live at <https://github.com/Insanedoomed/autopiano-studio> and 3.0.1 is published at
+<https://github.com/Insanedoomed/autopiano-studio/releases/tag/v3.0.1>. CI builds every `v*` tag into a
 **draft** release with the files attached; a maintainer reviews it and publishes.
 
 ## 1. The repository and the version
@@ -18,7 +18,7 @@ git push -u origin main
 ```
 
 and replace `Insanedoomed/autopiano-studio` in `version.py`, `README.md`, `INSTALL.md`,
-`docs/release-notes-v3.0.0.md` and `.github/ISSUE_TEMPLATE/config.yml`.
+`docs/release-notes-v3.0.1.md` and `.github/ISSUE_TEMPLATE/config.yml`.
 
 ## 2. Build the files
 
@@ -50,7 +50,7 @@ $lines | Set-Content -Encoding ascii SHA256SUMS.txt
 ## 3. Test once on a clean Windows PC
 
 No Python, no prior install. This is the only proof the .exe is "download and run". Do it before calling a
-release final: 3.0.0 is published with the checklist still open, and its notes say so.
+release final: 3.0.1 is published with the checklist still open, and its notes say so.
 
 1. Copy `AutoPianoStudio.exe` to a fresh machine (or a new Windows sandbox/VM) and unblock it
    (Properties > Unblock).
@@ -71,8 +71,8 @@ or Xbox Game Bar `Win+G`) belongs in the release notes as `demo.gif`.
 ## 4. Tag and publish
 
 ```bash
-git tag v3.0.0
-git push origin v3.0.0
+git tag v3.0.1
+git push origin v3.0.1
 ```
 
 The **CI** workflow then runs the tests on 3.12 and 3.13, builds both executables, runs `--selftest` on
@@ -81,14 +81,14 @@ each, writes `SHA256SUMS.txt` and creates a **draft** release attached to the ta
 `permissions: contents: write`, already set). The checkout uses `fetch-depth: 0` so the tag exists for
 `gh release create --verify-tag`.
 
-Use `docs/release-notes-v3.0.0.md` as the notes for 3.0.0; a new tag without a matching file gets
+Use `docs/release-notes-v3.0.1.md` as the notes for 3.0.1; a new tag without a matching file gets
 GitHub's generated notes. Review the draft at *Releases*, replace the size/SHA-256 lines with the
 attached files' values, add the screenshot and the GIF, then **Publish release**.
 
 Without CI (or to upload by hand):
 
 ```powershell
-gh release create v3.0.0 --draft --title "Auto Piano Studio 3.0.0" --notes-file docs/release-notes-v3.0.0.md `
+gh release create v3.0.1 --draft --title "Auto Piano Studio 3.0.1" --notes-file docs/release-notes-v3.0.1.md `
   dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip SHA256SUMS.txt
 ```
 

@@ -1,0 +1,48 @@
+# Auto Piano Studio 3.0.1
+
+**Fixed: 3.0.0 did not start.** The windowed 3.0.0 .exe closed immediately ("Failed to execute
+script") because the start-up code called a log helper that only existed on the internal `Safety`
+class, so it crashed before the first window. Every check passed because all of them returned before
+that line. The helper is back, a test now runs the start-up prelude, and CI launches the built .exe
+for ten seconds and fails if it exits on its own. If you downloaded 3.0.0, replace it with 3.0.1.
+
+Everything else is 3.0.0; the full feature list is in the [3.0.0 notes](https://github.com/Insanedoomed/autopiano-studio/releases/tag/v3.0.0).
+
+![The Play page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png)
+
+## Download
+
+| File | What it is |
+|------|------------|
+| `AutoPianoStudio.exe` | One file. Double-click it. |
+| `AutoPianoStudio-portable.zip` | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
+| `SHA256SUMS.txt` | SHA-256 of both files. |
+
+Sizes and checksums are listed with the files below and in `SHA256SUMS.txt`.
+
+Windows 10 / 11, 64-bit. **No Python, no installer, no administrator rights, no internet connection.**
+
+The app is not code-signed, so SmartScreen says *Windows protected your PC* on the first launch:
+**More info > Run anyway**. If your antivirus flags the one-file build (it unpacks itself at launch),
+use the portable zip.
+
+## Checks
+
+* `--selftest` (exit 0) on both attached builds before upload: data folder, song round trip,
+  sheet/project/pack/MIDI export, key press/release, six bundled demos, demo install, offscreen window,
+  diagnostics.
+* CI launches the built one-file .exe for ten seconds and fails if it exits on its own - the check that
+  would have caught 3.0.0.
+* The 506-test suite runs on Python 3.12 and 3.13 from a checkout with no personal songs, including the
+  start-up prelude.
+* **Still to do on a clean PC:** the cold/warm launch numbers and a 30-60 s demo GIF; the checklist is in
+  `docs/RELEASE.md`.
+
+## Known limitations
+
+* Windows only (Win32 `SendInput`). The rest of the app is portable, but this release targets Windows
+  10/11 x64.
+* Elevated games: Windows ignores input from a non-elevated process. Start this app as administrator
+  too if the game runs elevated; it never elevates itself.
+* Exclusive fullscreen hides the HUD (use windowed or borderless).
+* Unsigned and no auto-update, on purpose: no certificate, no silent update channel.
