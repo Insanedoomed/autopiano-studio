@@ -1,0 +1,331 @@
+"""Auto Piano Studio - entry point, command line and global hotkeys.
+
+Global hotkeys use Win32 ``RegisterHotKey`` on a dedicated thread with its own
+message loop, so they fire while the game has focus and never touch the UI
+thread. Keys are swallowed by the registration (same as AHK's ``F4::``).
+
+Defaults (all editable on the Hotkeys page, and saved between launches):
+
+    F4 Play   F5 Stop   F3 Pause/Resume   F6 Panic stop
+    F7 HUD   F8 Suspend/resume   F9 Cycle theme   F10 HUD edit mode
+
+Command line::
+
+    AutoPianoStudio.exe                 start normally
+    AutoPianoStudio.exe --selftest      headless smoke test, exit 0/1
+    AutoPianoStudio.exe --safe-mode     no hotkeys, no tray (always opens)
+    AutoPianoStudio.exe --version       print the version
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+import paths
+import prefs as prefs_mod
+import safety
+import single_instance
+import storage
+import version
+import welcome as welcome_mod
+from audio import AudioOutput, SynthBackend, SwitchBackend
+from engine import Engine, EngineSignals, InputBackend, Win32Input
+from hotkey_ui import DEFAULTS, binding_name, parse_binding
+from hud import HudOverlay
+from ui import MainWindow
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+# name -> virtual-key code (the defaults; a saved binding overrides it)
+HOTKEYS: dict[str, int] = {name: (parse_binding(text) or (0, 0))[1] for name, text in DEFAULTS.items()}
+_MOD_NOREPEAT = 0x4000
+_WM_HOTKEY = 0x0312
+_WM_QUIT = 0x0012
+_WM_USER = 0x0400
+_WM_APP_TOGGLE = 0x8000 + 1
+_WM_APP_REBIND = 0x8000 + 2
+_PM_NOREMOVE = 0x0000
+
+
+class HotkeyManager(QObject):
+    """Registers the global hotkeys and reports presses as Qt signals."""
+
+    pressed = Signal(str)             # "play" | "stop" | "pause" | ... | "panic" | "hud_edit"
+    suspended_changed = Signal(bool)  # F8 toggled
+    failed = Signal(str)              # hotkeys another program already owns
+
+    #: False on a platform without RegisterHotKey (the UI then never watches it).
+    supported = sys.platform == "win32"
+
+    def __init__(self, bindings: dict | None = None) -> None:
+        super().__init__()
+        self._vk: dict[str, int] = dict(HOTKEYS)
+        self._mods: dict[str, int] = {name: 0 for name in HOTKEYS}
+        self._set_bindings(bindings or {})
+        self._ids = {i: name for i, name in enumerate(self._vk, start=1)}
+        self._thread: threading.Thread | None = None
+        self._tid = 0
+        self._ready = threading.Event()
+        self._suspended = False
+        self._pending: dict[str, tuple[int, int]] | None = None
+        self._generation = 0
+
+    def _set_bindings(self, bindings: dict) -> None:
+        for name, value in bindings.items():
+            if name not in self._vk or not value:
+                continue
+            mods, vk = _binding_pair(value)
+            if vk:
+                self._vk[name] = vk
+                self._mods[name] = mods
+
+    def start(self) -> None:
+        """Start the message-loop thread (returns once registration finished)."""
+        self._generation += 1
+        self._ready.clear()
+        self._thread = threading.Thread(target=self._run, name="AutoPianoHotkeys", daemon=True)
+        self._thread.start()
+        self._ready.wait(2.0)
+
+    def is_alive(self) -> bool:
+        """True while the hotkey thread still runs (False after it died)."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def restart(self) -> bool:
+        """Restart a dead hotkey thread once; True when a new thread is running."""
+        self.shutdown()
+        self._tid = 0
+        self.start()
+        return self.is_alive()
+
+    def set_bindings(self, bindings: dict) -> None:
+        """Rebind every action at runtime (the hotkey thread re-registers them)."""
+        self._pending = {name: _binding_pair(vk) for name, vk in bindings.items() if vk}
+        if self._tid:
+            self._user32.PostThreadMessageW(self._tid, _WM_APP_REBIND, 0, 0)
+
+    def toggle_suspend(self) -> None:
+        """Suspend / resume all hotkeys except the suspend key (which stays active)."""
+        if self._tid:
+            self._user32.PostThreadMessageW(self._tid, _WM_APP_TOGGLE, 0, 0)
+
+    def shutdown(self) -> None:
+        """Stop the thread and unregister everything."""
+        if self._tid:
+            try:
+                self._user32.PostThreadMessageW(self._tid, _WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(1.0)
+
+    # ---- hotkey thread -------------------------------------------------------
+
+    def _bind(self) -> None:
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
+        u.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+        u.GetMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT,
+                                  wintypes.UINT)
+        u.PeekMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT,
+                                   wintypes.UINT, wintypes.UINT)
+        u.PostThreadMessageW.argtypes = (wintypes.DWORD, wintypes.UINT, wintypes.WPARAM,
+                                         wintypes.LPARAM)
+        self._user32 = u
+
+    def _apply_pending(self) -> None:
+        if self._pending is not None:
+            self._set_bindings(self._pending)
+            self._ids = {i: name for i, name in enumerate(self._vk, start=1)}
+            self._pending = None
+
+    def _modifiers(self, name: str) -> int:
+        return _MOD_NOREPEAT | self._mods.get(name, 0)
+
+    def _register(self, only_suspend_key: bool) -> list[str]:
+        failed: list[str] = []
+        for hk_id, name in self._ids.items():
+            if only_suspend_key and name != "suspend":
+                continue
+            if not self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name]):
+                failed.append(binding_name(self._mods.get(name, 0), self._vk[name]) or "?")
+        return failed
+
+    def _unregister(self, keep_suspend: bool) -> None:
+        for hk_id, name in self._ids.items():
+            if keep_suspend and name == "suspend":
+                continue
+            self._user32.UnregisterHotKey(None, hk_id)
+
+    def _run(self) -> None:
+        if sys.platform != "win32":
+            self._ready.set()
+            return
+        generation = self._generation
+        try:
+            self._bind()
+            msg = wintypes.MSG()
+            self._user32.PeekMessageW(ctypes.byref(msg), None, _WM_USER, _WM_USER, _PM_NOREMOVE)
+            self._tid = ctypes.WinDLL("kernel32").GetCurrentThreadId()
+            self._apply_pending()
+            failed = self._register(only_suspend_key=False)
+            self._ready.set()
+            if failed:
+                self.failed.emit(", ".join(failed))
+            while self._user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if generation != self._generation:
+                    break
+                if msg.message == _WM_HOTKEY:
+                    name = self._ids.get(msg.wParam)
+                    if name == "suspend":
+                        self._flip()
+                    elif name:
+                        self.pressed.emit(name)
+                elif msg.message == _WM_APP_TOGGLE:
+                    self._flip()
+                elif msg.message == _WM_APP_REBIND:
+                    self._reload()
+            self._unregister(keep_suspend=False)
+        except Exception as exc:                     # pragma: no cover - Windows only
+            self._ready.set()
+            self.failed.emit(f"the hotkey thread stopped ({exc}); hotkeys are off. "
+                             "Use --safe-mode if this keeps happening.")
+
+    def _reload(self) -> None:
+        """Re-register the hotkeys with the new keys (only from the hotkey thread)."""
+        self._unregister(keep_suspend=False)
+        self._apply_pending()
+        failed = self._register(only_suspend_key=self._suspended)
+        if failed:
+            self.failed.emit(", ".join(failed))
+
+    def _flip(self) -> None:
+        self._suspended = not self._suspended
+        if self._suspended:
+            self._unregister(keep_suspend=True)
+        else:
+            self._register_all_but_suspend()
+        self.suspended_changed.emit(self._suspended)
+
+    def _register_all_but_suspend(self) -> None:
+        for hk_id, name in self._ids.items():
+            if name != "suspend":
+                self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name])
+
+
+def _binding_pair(value) -> tuple[int, int]:
+    """``F4`` / ``0x73`` / ``(mods, vk)`` / ``"Ctrl+Alt+F4"`` -> ``(mods, vk)``."""
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        try:
+            return int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            return 0, 0
+    if isinstance(value, str):
+        return parse_binding(value) or (0, 0)
+    try:
+        return 0, int(value)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+# --------------------------------------------------------------------------
+# Start-up
+# --------------------------------------------------------------------------
+
+
+def build_app(backend: InputBackend, hotkeys: HotkeyManager | None = None,
+              *, safe_mode: bool = False, folder: Path | None = None
+              ) -> tuple[Engine, HudOverlay, MainWindow]:
+    """Create the engine, the HUD and the main window (QApplication must already exist)."""
+    folder = Path(folder) if folder else storage.app_dir()
+    settings = prefs_mod.open_settings(folder / paths.SETTINGS_NAME)
+    audio = AudioOutput()
+    switch = SwitchBackend(backend, SynthBackend(audio.mixer))
+    engine = Engine(switch, EngineSignals())
+    hud = HudOverlay()
+    window = MainWindow(engine, hud, folder, settings, hotkeys, audio=audio, switch=switch,
+                        safe_mode=safe_mode)
+    if hotkeys is not None:
+        hotkeys.pressed.connect(window.on_hotkey)
+        hotkeys.suspended_changed.connect(window.on_hotkeys_suspended)
+        hotkeys.failed.connect(window.on_hotkey_failed)
+    return engine, hud, window
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """``--version`` / ``--selftest`` / ``--safe-mode`` (unknown args go to Qt)."""
+    parser = argparse.ArgumentParser(prog="AutoPianoStudio", add_help=True,
+                                     description="Auto Piano Studio - play sheets into a game window.")
+    parser.add_argument("--version", action="store_true", help="print the version and exit")
+    parser.add_argument("--selftest", action="store_true",
+                        help="run the headless self test and exit 0/1")
+    parser.add_argument("--safe-mode", action="store_true",
+                        help="start without global hotkeys and without the tray icon")
+    known, _rest = parser.parse_known_args(argv)
+    return known
+
+
+def prepare_data_folder() -> tuple[paths.MigrationReport | None, int]:
+    """Create the data folder, install the demos and copy an old install (once)."""
+    paths.ensure()
+    demos = paths.install_demos() if paths.is_frozen() else 0
+    report = paths.migrate_legacy()
+    return report, demos
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.version:
+        print(version.version_text())
+        return 0
+    if args.selftest:
+        import selftest
+        return selftest.run()
+
+    safety.configure()
+    safety.install()
+    safety.attach_log()
+    sys.setswitchinterval(0.001)          # keep GIL hand-offs to the playback thread short
+    app = QApplication(sys.argv)
+    app.setApplicationName(version.APP_NAME)
+    app.setApplicationVersion(version.__version__)
+    app.setStyle("Fusion")                 # one predictable base style for the custom-painted UI
+    if sys.platform != "win32":
+        QMessageBox.critical(None, version.APP_NAME,
+                             "This program sends keys with the Windows SendInput API and only "
+                             "runs on Windows.")
+        return 2
+    if not single_instance.acquire():
+        QMessageBox.information(None, version.APP_NAME,
+                                f"{version.APP_NAME} is already running.\n\n"
+                                "Use the window that is already open (or its tray icon). Two "
+                                "copies would register the hotkeys twice.")
+        return 0
+    report, demos = prepare_data_folder()
+    hotkeys = None if args.safe_mode else HotkeyManager()
+    engine = window = None
+    try:
+        engine, _hud, window = build_app(Win32Input(), hotkeys, safe_mode=args.safe_mode)
+        if hotkeys is not None:
+            hotkeys.start()
+        window.show_initial()
+        window.show_migration_notice(report, demos)
+        window.maybe_welcome()
+        return app.exec()
+    finally:
+        if hotkeys is not None:
+            hotkeys.shutdown()
+        safety.release_all("exit")
+        single_instance.release()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
