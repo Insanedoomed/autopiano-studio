@@ -142,6 +142,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._hotkey_restarts = 0
         self._export_dir: Path | None = None
         self._active_game = ""
+        self._interactive = False        # the real window asks before dropping unsaved work
         self._started_at = time.time()
         safety.configure(self._folder)
         safety.shared().attach_qt(QApplication.instance())
@@ -1075,6 +1076,32 @@ class MainWindow(Phase3Mixin, QMainWindow):
                        else "Copied the V1 text to the clipboard")
         return text
 
+    def _is_dirty(self) -> bool:
+        """True when the editor holds text that has not been saved or loaded."""
+        text = self.editor.toPlainText()
+        if not text.strip() or is_placeholder(text):
+            return False
+        return text.strip() not in self._saved_flags
+
+    def _confirm_discard(self, action: str = "continue") -> bool:
+        """Ask before throwing away unsaved text. Headless runs never stop to ask."""
+        if not self._interactive or not self._is_dirty():
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("Unsaved changes")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("This sheet has changes that are not saved.")
+        box.setInformativeText(f"Do you want to save them before you {action}?")
+        box.setStandardButtons(QMessageBox.StandardButton.Save
+                               | QMessageBox.StandardButton.Discard
+                               | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        choice = box.exec()
+        if choice == QMessageBox.StandardButton.Save:
+            self._save()
+            return not self._is_dirty()      # a cancelled name dialog keeps the sheet
+        return choice == QMessageBox.StandardButton.Discard
+
     def _new_song(self) -> bool:
         """Empty editor for a new song (asking before dropping unsaved text)."""
         text = self.editor.toPlainText()
@@ -1119,6 +1146,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _open_path(self, path: Path) -> bool:
         """Open/import a dropped or chosen file (``.txt``, ``.json``, ``.zip``, ``.mid``)."""
+        if not self._confirm_discard("open another file"):
+            return False
         path = Path(path)
         suffix = path.suffix.lower()
         if suffix in (".mid", ".midi"):
@@ -1171,6 +1200,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         text = QApplication.clipboard().text()
         if not text.strip():
             self._set_diag("The clipboard is empty.")
+            return False
+        if not self._confirm_discard("paste over this sheet"):
             return False
         song = song_export.song_from_sheet_text(text)
         self._load_song_data(song, "Pasted sheet")
@@ -1269,6 +1300,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._set_diag("No songs yet: import one, or drop a .txt onto the window.")
             return False
         name, path = source
+        if self._audio is None or self._switch is None:
+            self._set_diag("The demo needs the audio output; the rest of the app still works.")
+            return False
+        if not self._confirm_discard("play the demo"):
+            return False
         try:
             song = storage.read_song(path)
         except OSError as exc:
@@ -1281,9 +1317,6 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.current_song.setText(name)
         self._apply_song_settings(song)
         self._recalc_stats()
-        if self._audio is None or self._switch is None:
-            self._set_diag("The demo needs the audio output; the rest of the app still works.")
-            return False
         if not self.preview_check.isChecked():
             self.preview_check.setChecked(True)
         if not self.preview_check.isChecked():
@@ -1343,7 +1376,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _load_selected(self) -> None:
         name = self._selected_name()
-        if name:
+        if name and self._confirm_discard("load another song"):
             self._load_name(name)
 
     def _load_name(self, name: str) -> None:
@@ -2163,6 +2196,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
     # ------------------------------------------------------------- shutdown
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if not self._confirm_discard("close"):
+            event.ignore()
+            return
         self._engine.stop()
         safety.release_all("window close")
         self._engine.join(1.0)

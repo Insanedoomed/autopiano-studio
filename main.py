@@ -314,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = window = None
     try:
         engine, _hud, window = build_app(Win32Input(), hotkeys, safe_mode=args.safe_mode)
+        window._interactive = True      # a user can lose work now: ask before discarding it
         if hotkeys is not None:
             hotkeys.start()
         window.show_initial()

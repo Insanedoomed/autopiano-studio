@@ -36,6 +36,8 @@ and playback that cannot leave a key held.
 * Every write is atomic, keeps the previous version in `.history/`, confirms before overwriting and
   never edits the original when you save a copy or export. Exports default to `Exports/` and remember
   the last folder. The Library can batch-export a selection.
+* Unsaved editor text is never discarded silently: loading another song, pasting, playing the demo or
+  closing the window offers Save / Discard / Cancel first.
 * Legacy songs stay byte-for-byte identical until you save them.
 
 ### Playback safety

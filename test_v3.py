@@ -168,6 +168,14 @@ class PathsTests(unittest.TestCase):
             self.assertEqual(paths.install_demos(target), 0)      # nothing is ever overwritten
         self.assertEqual((target / "Demo Ode.txt").read_text(encoding="utf-8"), "mine")
 
+    def test_a_folder_that_already_has_one_demo_name_still_gets_the_others(self) -> None:
+        target = _tmp(self)
+        (target / "Demo Ode.txt").write_text("mine", encoding="utf-8")
+        self.assertEqual(paths.install_demos(target), fixtures.COUNT - 1)
+        self.assertTrue((target / paths.DEMO_MARKER).exists())
+        self.assertEqual((target / "Demo Ode.txt").read_text(encoding="utf-8"), "mine")
+        self.assertEqual(paths.install_demos(target), 0)
+
     def test_exports_folder_lives_in_the_data_folder(self) -> None:
         target = self.tmp / "data"
         os.environ[paths.OVERRIDE_ENV] = str(target)
@@ -571,15 +579,80 @@ class WindowSaveExportTests(WindowCase):
         self.assertEqual(self.backend.log, [])
         self.assertIn("audio output", win.diag.text())
 
-    def test_the_demo_loads_a_bundled_demo_not_a_user_song(self) -> None:
+    def test_the_demo_source_is_a_bundled_demo_not_a_user_song(self) -> None:
         # A user song that sorts first must not become "the demo".
         (self.tmp / "AAA My Song.txt").write_text(
             "200\r\nGeneral\r\nNone\r\n---MUSIC---\r\nc d e f", encoding="utf-8")
         win = self.make()
-        self.assertFalse(win.start_demo())                  # no audio in the tests
-        self.assertTrue(win.song_name.text().startswith("Demo "), win.song_name.text())
-        self.assertIn("[ceg]", win.editor.toPlainText())
-        self.assertEqual(win._loaded_filename, "")          # Save asks for a name, as a copy
+        name, path = win._demo_source()
+        self.assertTrue(name.startswith("Demo "), name)
+        self.assertEqual(path.parent, fixtures.SONGS_DIR)
+        self.assertNotEqual(name, "AAA My Song")
+
+
+# --------------------------------------------------------------------------
+# Unsaved work: never thrown away silently
+# --------------------------------------------------------------------------
+
+
+class UnsavedWorkTests(WindowCase):
+    def test_a_loaded_song_is_not_dirty(self) -> None:
+        win = self.make()
+        win._load_name("Demo Waltz")
+        self.assertFalse(win._is_dirty())
+        win.editor.setPlainText("t y p e d   s o m e t h i n g")
+        self.assertTrue(win._is_dirty())
+
+    def test_the_demo_does_not_replace_unsaved_text_without_asking(self) -> None:
+        win = self.make()
+        win._audio, win._switch = object(), object()          # past the audio check
+        win._loaded_filename = "Keep Me.txt"
+        win.editor.setPlainText("k e e p   m e")
+        with mock.patch.object(win, "_confirm_discard", return_value=False) as ask:
+            self.assertFalse(win.start_demo())
+        ask.assert_called_once()
+        self.assertIn("k e e p", win.editor.toPlainText())
+
+    def test_cancel_keeps_the_sheet(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("m i n e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(win._confirm_discard("close"))
+        self.assertIn("m i n e", win.editor.toPlainText())
+
+    def test_discard_allows_the_action(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("d r o p   m e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Discard):
+            self.assertTrue(win._confirm_discard("close"))
+
+    def test_save_from_the_prompt_writes_the_song(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.song_name.setText("Prompted Song")
+        win.editor.setPlainText("s a v e   m e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Save):
+            self.assertTrue(win._confirm_discard("close"))
+        self.assertTrue((self.tmp / "Prompted Song.txt").exists())
+        self.assertFalse(win._is_dirty())
+
+    def test_closing_with_unsaved_text_can_be_cancelled(self) -> None:
+        win = self.make()
+        win._interactive = True
+        win.editor.setPlainText("d o   n o t   c l o s e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Cancel):
+            self.assertFalse(win.close())
+        win._interactive = False                     # let the cleanup close it
+        self.assertIn("n o t", win.editor.toPlainText())
 
 
 # --------------------------------------------------------------------------

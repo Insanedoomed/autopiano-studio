@@ -36,7 +36,8 @@ Windows 10 or 11, 64-bit. No installer, no administrator rights, no internet con
 ## 60-second quick start
 
 1. **Open the songs folder** from the welcome (or the Song card) and drop your `.txt` sheets in.
-   Six tiny demo songs are already there.
+   The .exe copies six tiny demo songs there on the first launch (from source they stay in
+   `tests/songs`, which is what *Play the demo* uses).
 2. Pick a song in the **Library** (or paste a sheet into the editor) and press **Load**.
 3. Click **Pick window** on the Game card and choose your game by part of its title.
 4. Click into the game, then press **F4** (Play). A 3-2-1 count-in gives you time to switch windows.
@@ -110,6 +111,8 @@ menu bar.
 
 * Writes are atomic (temporary file, then replace) and the previous version is kept in `.history/`.
 * Overwriting asks first, and exported file names are sanitised.
+* Unsaved editor text is never dropped silently: loading another song, pasting over it, playing the
+  demo or closing the window asks **Save / Discard / Cancel** first.
 * Exporting while a song plays always uses the **saved** song, never half-typed editor text.
 * The Library can export several selected songs at once into `Exports/`.
 * Default export folder is `Exports/` in the data folder; the last folder you picked is remembered.

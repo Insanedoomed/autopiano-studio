@@ -347,8 +347,9 @@ def install_demos(target: Path | None = None) -> int:
     marker = target / DEMO_MARKER
     if marker.exists():
         return 0
+    songs = sorted(source.glob("*.txt"))
     written = 0
-    for song in sorted(source.glob("*.txt")):
+    for song in songs:
         dest = target / song.name
         if dest.exists():
             continue
@@ -357,8 +358,11 @@ def install_demos(target: Path | None = None) -> int:
             written += 1
         except OSError:
             continue
-    try:
-        marker.write_text(f"{written} demo song(s) copied\n", encoding="utf-8")
-    except OSError:
-        pass
+    # Only remember the job as done once every demo is there: a folder that already
+    # held one of the names still gets the other five on the next launch.
+    if all((target / song.name).exists() for song in songs):
+        try:
+            marker.write_text(f"{written} demo song(s) copied\n", encoding="utf-8")
+        except OSError:
+            pass
     return written
