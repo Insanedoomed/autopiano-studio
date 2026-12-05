@@ -3,7 +3,7 @@
 The first release you can hand to someone who does not have Python: download one file, double-click,
 play.
 
-![The Play page](https://github.com/your-name/autopiano-studio/raw/main/docs/screenshot.png)
+![The Play page](https://github.com/Insanedoomed/autopiano-studio/raw/main/docs/screenshot.png)
 
 ## Download
 

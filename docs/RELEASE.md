@@ -8,15 +8,15 @@ You need an **empty** public repository (no README, no license - this checkout h
 Copy its URL, then in the project folder:
 
 ```bash
-git remote add origin https://github.com/<you>/<repo>.git
+git remote add origin https://github.com/Insanedoomed/autopiano-studio.git
 git push -u origin main
 ```
 
 Before the first push, change the placeholder owner in the links so *Check for updates* points at your
 release page:
 
-* `version.py`: `REPO_SLUG = "<you>/<repo>"` (the app builds `RELEASES_URL` from it);
-* `README.md`, `INSTALL.md`, `.github/ISSUE_TEMPLATE/config.yml`: `your-name/autopiano-studio`.
+* `version.py`: `REPO_SLUG = "Insanedoomed/autopiano-studio"` (the app builds `RELEASES_URL` from it);
+* `README.md`, `INSTALL.md`, `.github/ISSUE_TEMPLATE/config.yml`: `Insanedoomed/autopiano-studio`.
 
 Bump `__version__` in `version.py` for a new release: `--version`, the About card and the .exe's
 Windows version resource are all generated from it (the specs write `build/version_info.txt`).

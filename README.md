@@ -4,14 +4,14 @@ A Windows auto-piano player for games and virtual pianos: write or import a shee
 window, press **Play**. Python + PySide6, Win32 `SendInput` scan codes, global hotkeys, a HUD overlay,
 a preview synth, 27 themes, a library with setlists and version history, MIDI import and an editor.
 
-[![CI](https://github.com/your-name/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/your-name/autopiano-studio/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/your-name/autopiano-studio)](https://github.com/your-name/autopiano-studio/releases/latest)
+[![CI](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Insanedoomed/autopiano-studio)](https://github.com/Insanedoomed/autopiano-studio/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
 ## Download and run (no Python needed)
 
-Grab the latest from **[Releases](https://github.com/your-name/autopiano-studio/releases/latest)**:
+Grab the latest from **[Releases](https://github.com/Insanedoomed/autopiano-studio/releases/latest)**:
 
 | File | What it is |
 |------|------------|

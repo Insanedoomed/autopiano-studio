@@ -2,7 +2,7 @@
 
 ## The easy way: download the .exe
 
-1. Open the [Releases](https://github.com/your-name/autopiano-studio/releases/latest) page.
+1. Open the [Releases](https://github.com/Insanedoomed/autopiano-studio/releases/latest) page.
 2. Download **`AutoPianoStudio.exe`** (one file, simplest) or **`AutoPianoStudio-portable.zip`**
    (a folder, starts faster; unzip it anywhere first).
 3. If Windows says the file came from another computer: right-click > **Properties** > **Unblock** >

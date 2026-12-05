@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Install and troubleshooting
-    url: https://github.com/your-name/autopiano-studio/blob/main/INSTALL.md
+    url: https://github.com/Insanedoomed/autopiano-studio/blob/main/INSTALL.md
     about: SmartScreen, antivirus, where songs and settings live, how to update.
   - name: Releases
-    url: https://github.com/your-name/autopiano-studio/releases
+    url: https://github.com/Insanedoomed/autopiano-studio/releases
     about: Download the latest AutoPianoStudio.exe and read the release notes.

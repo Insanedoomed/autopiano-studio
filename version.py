@@ -16,8 +16,8 @@ APP_NAME = "Auto Piano Studio"
 APP_TITLE = f"{APP_NAME} {__version__}"
 ORGANISATION = "Auto Piano Studio"
 
-#: <owner>/<repo> on GitHub. Change this once before the first release.
-REPO_SLUG = "your-name/autopiano-studio"
+#: <owner>/<repo> on GitHub (this is the published repository).
+REPO_SLUG = "Insanedoomed/autopiano-studio"
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 RELEASES_URL = f"{REPO_URL}/releases"
 ISSUES_URL = f"{REPO_URL}/issues"
