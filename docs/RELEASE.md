@@ -2,7 +2,7 @@
 
 The repository is live at <https://github.com/Insanedoomed/autopiano-studio> and 3.0.1 is published at
 <https://github.com/Insanedoomed/autopiano-studio/releases/tag/v3.0.1>. CI builds every `v*` tag into a
-**draft** release with the files attached; a maintainer reviews it and publishes.
+published release with the files attached; review it afterwards and edit the page if something is off.
 
 ## 1. The repository and the version
 
@@ -75,15 +75,19 @@ git tag v3.0.1
 git push origin v3.0.1
 ```
 
-The **CI** workflow then runs the tests on 3.12 and 3.13, builds both executables, runs `--selftest` on
-each, writes `SHA256SUMS.txt` and creates a **draft** release attached to the tag with the three files
-(uploaded only after `gh release view --json tagName` confirms the right tag; needs
-`permissions: contents: write`, already set). The checkout uses `fetch-depth: 0` so the tag exists for
-`gh release create --verify-tag`.
+The **CI** workflow then runs the tests on 3.12 and 3.13, builds both executables, runs `--selftest` and
+a ten-second launch, writes `SHA256SUMS.txt` and creates the release attached to the tag with the three
+files (needs `permissions: contents: write`, already set). The checkout uses `fetch-depth: 0` so the tag
+exists for `gh release create --verify-tag`.
+
+The release is published directly, not saved as a draft: a `--draft` release for an existing tag can come
+back internally untagged, and publishing it later invents a second tag (that is how 3.0.0 and 3.0.1 both
+came out as `untagged-...`). `gh release view --json tagName` is checked before the upload, and the job
+fails if it does not match the tag.
 
 Use `docs/release-notes-v3.0.1.md` as the notes for 3.0.1; a new tag without a matching file gets
-GitHub's generated notes. Review the draft at *Releases*, replace the size/SHA-256 lines with the
-attached files' values, add the screenshot and the GIF, then **Publish release**.
+GitHub's generated notes. Review the release at *Releases* afterwards and replace the size/SHA-256 lines
+with the attached files' values.
 
 Without CI (or to upload by hand):
 

@@ -16,7 +16,7 @@ Everything else is 3.0.0; the full feature list is in the [3.0.0 notes](https://
 |------|------|------------|
 | `AutoPianoStudio.exe` | 60,521,230 bytes (57.7 MiB) | One file. Double-click it. |
 | `AutoPianoStudio-portable.zip` | 62,414,914 bytes (59.5 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
-| `SHA256SUMS.txt` | SHA-256 of both files. |
+| `SHA256SUMS.txt` | 183 bytes | SHA-256 of both files. |
 
 SHA-256: `AutoPianoStudio.exe` aa6ba2f9…195e, `AutoPianoStudio-portable.zip` 540fe569…ef4f;
 `SHA256SUMS.txt` has the full values.

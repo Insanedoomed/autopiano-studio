@@ -119,19 +119,16 @@ jobs:
           $notes = "docs/release-notes-$tag.md"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
+            # Publish directly: a --draft release for an existing tag can come back internally
+            # "untagged-...", and publishing it later invents that tag (3.0.0 and 3.0.1 both did).
+            # A published release uses the tag that is already there.
             if (Test-Path $notes) {
-              gh release create "$tag" --draft --verify-tag --title "Auto Piano Studio $tag" --notes-file $notes
+              gh release create "$tag" --verify-tag --title "Auto Piano Studio $tag" --notes-file $notes
             } else {
-              gh release create "$tag" --draft --verify-tag --title "Auto Piano Studio $tag" --generate-notes
+              gh release create "$tag" --verify-tag --title "Auto Piano Studio $tag" --generate-notes
             }
             if ($LASTEXITCODE -ne 0) { Write-Error "could not create the release for $tag"; exit 1 }
           }
-          # A draft created for an existing tag can come back as "untagged-...": publishing it would
-          # invent that tag. PATCH it onto the real tag before anything is uploaded.
-          $id = gh release view "$tag" --json databaseId --jq .databaseId
-          if ($LASTEXITCODE -ne 0 -or -not $id) { Write-Error "could not read the release for $tag"; exit 1 }
-          gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -f tag_name="$tag" --silent
-          if ($LASTEXITCODE -ne 0) { Write-Error "could not attach the release to $tag"; exit 1 }
           $actual = gh release view "$tag" --json tagName --jq .tagName
           if ($LASTEXITCODE -ne 0 -or $actual -ne $tag) {
             Write-Error "the release is attached to '$actual', not '$tag'"; exit 1
