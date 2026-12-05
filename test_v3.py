@@ -644,6 +644,65 @@ class UnsavedWorkTests(WindowCase):
         self.assertTrue((self.tmp / "Prompted Song.txt").exists())
         self.assertFalse(win._is_dirty())
 
+    def test_library_load_asks_before_discarding_unsaved_text(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("k e e p   m e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Cancel) as box:
+            win._on_library_action("load", ["Demo Waltz"])
+        box.assert_called_once()
+        self.assertIn("k e e p", win.editor.toPlainText())
+
+    def test_library_load_proceeds_after_discard(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("k e e p   m e")
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Discard):
+            win._on_library_action("load", ["Demo Waltz"])
+        self.assertNotIn("k e e p", win.editor.toPlainText())
+        self.assertEqual(win.current_song.text(), "Demo Waltz")
+
+    def test_restoring_a_version_asks_first(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("k e e p   m e")
+        old = storage.read_song(self.songs[0])
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Cancel) as box:
+            win._restore_version(old, self.songs[0].stem)
+        box.assert_called_once()
+        self.assertIn("k e e p", win.editor.toPlainText())
+
+    def test_midi_import_asks_before_replacing_the_sheet(self) -> None:
+        class _FakeMidi:
+            class DialogCode:
+                Accepted = 1
+
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def exec(self) -> int:
+                return 1
+
+            def result_data(self):
+                return object()
+
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win.editor.setPlainText("k e e p   m e")
+        with mock.patch("phase3.midi_ui.MidiDialog", _FakeMidi), \
+                mock.patch.object(win, "_apply_import_result") as apply_, \
+                mock.patch.object(win, "_confirm_discard", return_value=False) as ask:
+            win._import_midi()
+        ask.assert_called_once()
+        apply_.assert_not_called()
+
     def test_closing_with_unsaved_text_can_be_cancelled(self) -> None:
         win = self.make()
         win._interactive = True

@@ -564,6 +564,8 @@ class Phase3Mixin:
         result = dialog.result_data()
         if result is None:
             return
+        if not self._confirm_discard("replace the sheet with the MIDI import"):
+            return
         self._apply_import_result(result)
 
     def _apply_import_result(self, result) -> None:

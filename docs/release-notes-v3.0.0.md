@@ -9,8 +9,8 @@ play.
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio.exe` | 59,076,674 bytes (56.3 MiB) | One file. Double-click it. |
-| `AutoPianoStudio-portable.zip` | 59,180,371 bytes (56.4 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
+| `AutoPianoStudio.exe` | 59,077,361 bytes (56.3 MiB) | One file. Double-click it. |
+| `AutoPianoStudio-portable.zip` | 59,180,803 bytes (56.4 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
 | `SHA256SUMS.txt` | - | SHA-256 of both files. |
 
 Windows 10 / 11, 64-bit. **No Python, no installer, no administrator rights, no internet connection.**

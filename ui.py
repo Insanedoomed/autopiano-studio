@@ -859,7 +859,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _on_library_action(self, action: str, names: list[str]) -> None:
         if action == "load":
-            self._load_name(names[0])
+            if self._confirm_discard("load another song"):
+                self._load_name(names[0])
         elif action == "export_pack":
             self._export_songs(names, song_export.PACK)
         elif action == "export_sheets":
@@ -1681,6 +1682,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _restore_version(self, song: storage.SongData, name: str) -> None:
         """Put an old version into the editor; nothing is written until Update current."""
+        if not self._confirm_discard("restore an earlier version"):
+            return
         self._loaded_filename = storage.song_path(self._folder, name).name
         self._loaded_category = song.category
         self.category_combo.setEditText(cat.normalize_category(song.category))
