@@ -123,7 +123,9 @@ class PathsTests(unittest.TestCase):
         exe.write_bytes(b"")
         with mock.patch.object(sys, "frozen", True, create=True), \
                 mock.patch.object(sys, "executable", str(exe)):
-            self.assertEqual(paths.exe_dir(), self.tmp)
+            # resolve() both sides: a CI runner's %TEMP% may be an 8.3 short name
+            # (C:\Users\RUNNER~1\...) while the exe path resolves to the long one.
+            self.assertEqual(paths.exe_dir().resolve(), Path(self.tmp).resolve())
 
     def test_migration_copies_keeps_both_on_a_clash_and_never_moves(self) -> None:
         src = self.tmp / "old install"
