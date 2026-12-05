@@ -49,8 +49,8 @@ $lines | Set-Content -Encoding ascii SHA256SUMS.txt
 
 ## 3. Test once on a clean Windows PC
 
-No Python, no prior install. This is the only proof the .exe is "download and run"; do it before
-publishing, or mark the release as a draft until you have.
+No Python, no prior install. This is the only proof the .exe is "download and run". Do it before calling a
+release final: 3.0.0 is published with the checklist still open, and its notes say so.
 
 1. Copy `AutoPianoStudio.exe` to a fresh machine (or a new Windows sandbox/VM) and unblock it
    (Properties > Unblock).
