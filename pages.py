@@ -1,0 +1,599 @@
+"""The five pages of the main window.
+
+Each ``build_*`` function receives the :class:`ui.MainWindow` and, like V1's
+``_build_left`` / ``_build_right``, stores every control on it under its V1
+attribute name (``win.delay_spin``, ``win.human_check`` ...) so the window's
+logic reads the same widgets as before. Layout is cards with collapsible
+sections; nothing here sets a colour or a raw pixel size - spacing comes from
+``style.manager`` and colours from the theme.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
+
+import paths
+import version
+from containers import Card, Drawer, Ruler, TabHost, ThemeGrid
+from editor_tools import FindBar, SheetEditor, SyntaxLegend
+from library_ui import LibraryPanel, QueuePanel
+from hud_layout import SIZE_PRESETS, VARIANT_LABELS, VARIANTS
+from layout_modes import MODES
+from style import manager
+from tokens import SCALE_STEPS
+from ui_helpers import hbox as _hbox, label as _label
+from widgets import (AccentSlider, Button, Chip, Combo, DSpin, SettingRow, Segmented, Spin, Stat,
+                     Toggle, field)
+import phase3_ui
+
+if TYPE_CHECKING:
+    from ui import MainWindow
+
+TRANSPOSE_LABELS = ("-3", "-2", "-1", "0", "+1", "+2", "+3")
+
+SCALE_CHOICES = ("Auto",) + tuple(f"{round(s * 100)}%" for s in SCALE_STEPS)
+
+
+def scale_choice_value(index: int) -> str | float:
+    """The UI-scale value behind item ``index`` of the scale combo (``'auto'`` or a factor)."""
+    return "auto" if index <= 0 else SCALE_STEPS[min(index - 1, len(SCALE_STEPS) - 1)]
+
+
+def scale_choice_index(value: str | float) -> int:
+    """Combo index of the item closest to ``value``."""
+    if value == "auto":
+        return 0
+    best = min(range(len(SCALE_STEPS)), key=lambda i: abs(SCALE_STEPS[i] - float(value)))
+    return best + 1
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+
+
+def _scroll(inner: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(inner)
+    return area
+
+
+def _column(spacing: float = 2) -> tuple[QWidget, QVBoxLayout]:
+    host = QWidget()
+    lay = QVBoxLayout(host)
+    manager.spaced(lay, (0, 0, 1, 1), spacing)
+    return host, lay
+
+
+def _spin(lo: int, hi: int, value: int, suffix: str = "") -> Spin:
+    spin = Spin()
+    spin.setRange(lo, hi)
+    spin.setValue(value)
+    spin.setKeyboardTracking(False)
+    if suffix:
+        spin.setSuffix(suffix)
+    manager.sized(spin, min_w=88)
+    return spin
+
+
+def _setting(card: Card, title: str, hint: str = "", **kw) -> SettingRow:
+    """Add a :class:`SettingRow` to ``card`` and return it (the card owns it)."""
+    row = SettingRow(title, hint, **kw)
+    card.add(row)
+    return row
+
+
+def _remember(win: "MainWindow", card: Card) -> Card:
+    """Restore a collapsible card's state and save it when it changes."""
+    card.set_collapsed(win._prefs.card_collapsed(card.key), animate=False)
+    card.collapsedChanged.connect(lambda c, k=card.key: win._prefs.set_card_collapsed(k, c))
+    return card
+
+
+# --------------------------------------------------------------------------
+# Play
+# --------------------------------------------------------------------------
+
+
+def build_play_page(win: "MainWindow") -> QWidget:
+    """Sheet editor, transport and the (slide-in) Song / Tempo / Loop panel."""
+    from ui import DEFAULT_TABS, IDLE_SCRUBBER
+
+    page = QWidget()
+    row = QHBoxLayout(page)
+    manager.spaced(row, 0, 2)
+
+    # ---- main column: sheet + transport
+    main = QVBoxLayout()
+    manager.spaced(main, 0, 2)
+    sheet = Card("Sheet", icon="note")
+    win.tabs = TabHost()
+    win.editors = []
+    for i, text in enumerate(DEFAULT_TABS, 1):
+        ed = SheetEditor(text)
+        ed.pasted.connect(win._on_paste)
+        ed.textChanged.connect(win._schedule_stats)
+        win.editors.append(ed)
+        win.tabs.addTab(ed, f"Track {i}")
+    win.tabs.currentChanged.connect(win._on_tab_change)
+    for ed in win.editors:
+        ed.playRequested.connect(win._play_from)
+    sheet.add(win.tabs, 1)
+    win.find_bar = FindBar()
+    sheet.add(win.find_bar)
+    tools = _hbox(1)
+    win.find_btn = Button("Find", "search")
+    win.find_btn.setToolTip("Find and replace (Ctrl+F)")
+    win.quantize_btn = Button("Chord quantizer", "wand")
+    win.format_btn = Button("Format", "queue")
+    win.format_btn.setToolTip("Reflow the sheet to N steps per line. Only line breaks change, never the timing.")
+    for b_ in (win.find_btn, win.quantize_btn, win.format_btn):
+        tools.addWidget(b_)
+    tools.addWidget(phase3_ui.midi_button(win))
+    tools.addSpacing(manager.metrics.sp(1))
+    tools.addWidget(_label("Transpose", "hint"))
+    win.transpose_btns = []
+    for text, semis in (("-12", -12), ("-1", -1), ("+1", 1), ("+12", 12)):
+        tb = Button(text, variant="ghost")
+        tb.setToolTip(f"Shift the selection by {semis:+d} semitone(s); the whole sheet if nothing is selected")
+        win.transpose_btns.append((tb, semis))
+        tools.addWidget(tb)
+    tools.addStretch(1)
+    sheet.add(tools)
+    play_from = _hbox(1)
+    win.play_cursor_btn = Button("From cursor", "play")
+    win.play_cursor_btn.setToolTip("Play from the text cursor to the end")
+    win.play_sel_btn = Button("Selection", "play")
+    win.play_sel_btn.setToolTip("Play only the selected text")
+    win.loop_sel_btn = Button("Loop A\u2013B", "repeat")
+    win.loop_sel_btn.setToolTip("Select a stretch of the sheet and loop it until you press Stop")
+    for b_ in (win.play_cursor_btn, win.play_sel_btn, win.loop_sel_btn):
+        play_from.addWidget(b_)
+    play_from.addStretch(1)
+    sheet.add(play_from)
+    win.legend = SyntaxLegend()
+    sheet.add(win.legend)
+    main.addWidget(sheet, 1)
+
+    transport = Card()
+    r1 = _hbox(1)
+    win.play_btn = Button("Play", "play", variant="primary", hint="F4", size="lg")
+    win.pause_btn = Button("Pause", "pause", hint="F3", size="lg")
+    win.stop_btn = Button("Stop", "stop", hint="F5", size="lg")
+    win.play_btn.clicked.connect(win.play)
+    win.pause_btn.clicked.connect(win.toggle_pause)
+    win.stop_btn.clicked.connect(win.stop)
+    for b in (win.play_btn, win.pause_btn, win.stop_btn):
+        r1.addWidget(b)
+    r1.addStretch(1)
+    win.rpt_check = Toggle("Repeat")
+    r1.addWidget(win.rpt_check)
+    win.tune_btn = Button("Tune", "tune", size="lg")
+    win.tune_btn.setCheckable(True)
+    r1.addWidget(win.tune_btn)
+    transport.add(r1)
+
+    r2 = _hbox(2)
+    win.current_song = _label("No File Loaded", "song")
+    win.active_note = _label("Trigger: None", "accent")
+    win.progress_label = _label("Progress: Idle")
+    r2.addWidget(win.current_song, 1)
+    r2.addWidget(win.active_note)
+    r2.addWidget(win.progress_label)
+    transport.add(r2)
+    win.ruler = Ruler()
+    transport.add(win.ruler)
+    win.scrubber = _label(IDLE_SCRUBBER, "scrubber")
+    win.scrubber.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    transport.add(win.scrubber)
+
+    r3 = _hbox(4)
+    win.stat_notes = Stat("Notes")
+    win.stat_chords = Stat("Chords")
+    win.stat_duration = Stat("Est. duration", "0s")
+    for s in (win.stat_notes, win.stat_chords, win.stat_duration):
+        r3.addWidget(s)
+    r3.addStretch(1)
+    win.diag = _label("", "dim")
+    win.diag.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    win.diag.setWordWrap(True)
+    r3.addWidget(win.diag, 2)
+    transport.add(r3)
+    main.addWidget(transport)
+    row.addLayout(main, 1)
+
+    # ---- side panel: song / tempo / loop
+    host, col = _column(2)
+    song = _remember(win, Card("Song", icon="save", collapsible=True, key="song"))
+    win.song_name = QLineEdit("New Track")
+    win.song_name.textChanged.connect(lambda _t: win._push_hud_context())
+    song.add(field("Title", win.song_name))
+    win.category_combo = Combo()
+    win.category_combo.setEditable(True)
+    win.category_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+    win.category_combo.addItem("General")
+    win.category_combo.setToolTip("Saved with the song when you press Save new or Update current")
+    song.add(field("Category", win.category_combo, "Type a new name to start a new category."))
+    br = _hbox(1)
+    win.save_btn = Button("Save", "save", variant="primary")
+    win.save_btn.setToolTip("Save this sheet into the song you loaded (or name it the first time)")
+    win.save_btn.clicked.connect(win._save)
+    win.save_copy_btn = Button("Save a copy", "copy")
+    win.save_copy_btn.setToolTip("Save as a new file; the loaded original is left exactly as it is")
+    win.save_copy_btn.clicked.connect(win._save_copy)
+    br.addWidget(win.save_btn, 1)
+    br.addWidget(win.save_copy_btn, 1)
+    song.add(br)
+    ex = _hbox(1)
+    win.export_btn = Button("Export", "export")
+    win.export_btn.setToolTip("Sheet .txt, project .json, song pack .zip or MIDI")
+    win.export_btn.clicked.connect(win._export_menu)
+    win.copy_btn = Button("Copy", "copy")
+    win.copy_btn.setToolTip("Copy the sheet (or the V1 text) to the clipboard")
+    win.copy_btn.clicked.connect(win._copy_menu)
+    ex.addWidget(win.export_btn, 1)
+    ex.addWidget(win.copy_btn, 1)
+    song.add(ex)
+    io = _hbox(1)
+    win.new_btn = Button("New")
+    win.new_btn.setToolTip("Start a new, empty song")
+    win.new_btn.clicked.connect(win._new_song)
+    win.open_btn = Button("Open")
+    win.open_btn.setToolTip("Open a .txt, project .json, song pack .zip or .mid")
+    win.open_btn.clicked.connect(win._open_dialog)
+    win.import_btn = Button("Import")
+    win.import_btn.setToolTip("Import from a file or from the clipboard; drop files on the window too")
+    win.import_btn.clicked.connect(win._import_menu)
+    for button in (win.new_btn, win.open_btn, win.import_btn):
+        io.addWidget(button, 1)
+    song.add(io)
+    win.history_btn = Button("Version history", "history")
+    win.history_btn.setToolTip("Earlier saved versions of this song")
+    song.add(win.history_btn)
+    col.addWidget(song)
+
+    tempo = _remember(win, Card("Tempo", icon="sliders", collapsible=True, key="tempo"))
+    win.mode_seg = Segmented(["ms", "BPM"])
+    win.mode_seg.currentIndexChanged.connect(lambda i: win._set_mode("bpm" if i else "ms"))
+    tempo.add(field("Timing mode", win.mode_seg))
+    grid = QGridLayout()
+    manager.spaced(grid, 0, 1)
+    win.delay_spin = _spin(1, 60000, 120)
+    win.delay_spin.valueChanged.connect(lambda _v: win._on_tempo_edit("ms"))
+    win.delay_spin.setToolTip("Step length in ms mode, where the 35 ms key hold is added to it "
+                              "(like the AHK); in BPM mode this shows the real step length.")
+    win.bpm_spin = DSpin()
+    win.bpm_spin.setRange(1.0, 9999.0)
+    win.bpm_spin.setDecimals(2)
+    win.bpm_spin.setValue(120.0)
+    win.bpm_spin.setKeyboardTracking(False)
+    win.bpm_spin.valueChanged.connect(lambda _v: win._on_tempo_edit("bpm"))
+    win.bpm_spin.setToolTip("The BPM printed on a sheet: typing it switches to BPM mode, where a "
+                            "step is exactly one division of the beat and Humanize / Fatigue "
+                            "are skipped, so it plays at this tempo with an even grid.")
+    win.div_combo = Combo()
+    win.div_combo.addItems(["4", "8", "16"])
+    win.div_combo.currentIndexChanged.connect(lambda _i: win._on_tempo_edit("div"))
+    win.div_combo.setToolTip("What one step of the sheet is: 4 = quarter notes (a step per "
+                             "beat), 8 = eighth notes, 16 = sixteenth notes.")
+    grid.addWidget(field("Delay (ms)", win.delay_spin), 0, 0)
+    grid.addWidget(field("Target BPM", win.bpm_spin), 0, 1)
+    grid.addWidget(field("Division", win.div_combo,
+                        "4 = 1/4 notes, 8 = 1/8 notes, 16 = 1/16 notes per step."), 1, 0)
+    win.length_edit = QLineEdit()
+    win.length_edit.setPlaceholderText("e.g. 3:06")
+    win.length_edit.setToolTip("The time printed next to a sheet (mm:ss). Type it and press Enter "
+                               "to set the BPM so the whole sheet lasts exactly that long.")
+    win.length_edit.editingFinished.connect(win._on_length_edit)
+    grid.addWidget(field("Match length", win.length_edit,
+                        "Press Enter to fit the BPM to a printed length."), 1, 1)
+    grid.setColumnStretch(0, 1)
+    grid.setColumnStretch(1, 1)
+    tempo.add(grid)
+    win.space_check = _setting(tempo, "Spaces separate notes",
+                              "How a space is read: a rest step (off) or just a gap between notes "
+                              "(on). Sheets copied from a website use spaces as gaps.").toggle
+    win.space_check.toggled.connect(lambda _c: win._recalc_stats())
+    win.space_note = _label("", "hint")
+    win.space_note.setWordWrap(True)
+    win.space_note.setVisible(False)             # says what both readings cost, when it matters
+    tempo.add(win.space_note)
+    sp = _hbox(1)
+    sp.addWidget(_label("Speed"))
+    win.speed_label = _label("1.0x", "value")
+    sp.addWidget(win.speed_label)
+    win.speed_slider = AccentSlider()
+    win.speed_slider.setRange(5, 30)
+    win.speed_slider.setValue(10)
+    win.speed_slider.valueChanged.connect(win._on_speed)
+    sp.addWidget(win.speed_slider, 1)
+    tempo.add(sp)
+    col.addWidget(tempo)
+
+    loop = _remember(win, Card("Loop range", icon="repeat", collapsible=True, key="loop"))
+    lr = _hbox(1)
+    win.loop_start = _spin(0, 100, 0, " %")
+    win.loop_end = _spin(0, 100, 100, " %")
+    for spin in (win.loop_start, win.loop_end):
+        spin.valueChanged.connect(lambda _v: win._recalc_stats())
+    lr.addWidget(field("Start", win.loop_start), 1)
+    lr.addWidget(field("End", win.loop_end), 1)
+    loop.add(lr)
+    col.addWidget(loop)
+    col.addWidget(phase3_ui.preview_card(win))
+    col.addWidget(phase3_ui.focus_card(win))
+    col.addWidget(phase3_ui.stats_card(win))
+    col.addWidget(phase3_ui.marks_card(win))
+    col.addWidget(phase3_ui.game_card(win))
+    col.addStretch(1)
+
+    win.drawer = Drawer(_scroll(host), 344)
+    row.addWidget(win.drawer)
+    return page
+
+
+# --------------------------------------------------------------------------
+# Studio
+# --------------------------------------------------------------------------
+
+
+def build_studio_page(win: "MainWindow") -> QWidget:
+    """Humanize and the instrument DSP rack, grouped by what they change."""
+    from ui import PROFILES  # noqa: F401 - the profiles module fills the combo at startup
+
+    host = QWidget()
+    outer = QHBoxLayout(host)
+    manager.spaced(outer, (0, 0, 1, 1), 2)
+    left, lcol = _column(2)
+    right, rcol = _column(2)
+    outer.addWidget(left, 1)
+    outer.addWidget(right, 1)
+    feel = Card("Humanize", icon="move", collapsible=True, key="humanize")
+    win.human_spin = _spin(0, 500, 15, " ms")
+    win.strum_spin = _spin(0, 500, 10, " ms")
+    r1 = SettingRow("Humanize engine", "Random timing jitter of up to this many ms on every step "
+                                        "(ms timing mode).", trailing=win.human_spin)
+    r2 = SettingRow("Micro-strum chords", "Chord notes start a few ms apart, up to this gap.",
+                    trailing=win.strum_spin)
+    r3 = SettingRow("Fatigue", "In the second half of a song, steps drift 3-12 ms late "
+                                "(ms timing mode).")
+    win.human_check, win.chord_check, win.fatigue_check = r1.toggle, r2.toggle, r3.toggle
+    for chk in (win.human_check, win.chord_check, win.fatigue_check):
+        chk.setChecked(True)
+    for r in (r1, r2, r3):
+        feel.add(r)
+    win.profile_combo = Combo()
+    win.profile_combo.addItems([p[0].replace("Profile Preset: ", "") for p in PROFILES])
+    win.profile_combo.currentIndexChanged.connect(win._on_profile)
+    feel.add(field("Profile preset", win.profile_combo, "Sets the humanize and strum values above."))
+    feel.add(phase3_ui.profile_buttons(win))
+    lcol.addWidget(feel)
+
+    pitch = Card("Pitch", icon="keyboard", collapsible=True, key="pitch")
+    win.trans_combo = Segmented(TRANSPOSE_LABELS)
+    win.trans_combo.setCurrentIndex(3)
+    win.trans_combo.currentIndexChanged.connect(lambda _i: win._recalc_stats())
+    pitch.add(field("Octave shift", win.trans_combo, "Transposes every key by whole octaves."))
+    win.invert_check = _setting(pitch, "Mirror case", "Swaps upper and lower case before playing.").toggle
+    rcol.addWidget(pitch)
+
+    chords = Card("Chords", icon="queue", collapsible=True, key="chords")
+    win.arp_check = _setting(chords, "Arpeggiator", "Plays chords as a fixed 15 ms roll instead of a strum.").toggle
+    win.pedal_check = _setting(chords, "Sustain simulation", "Makes every delay 1.25x longer, like a held pedal.").toggle
+    win.poly_spin = _spin(1, 32, 8)
+    _setting(chords, "Polyphony voices", "Most keys played in one chord; extra notes are dropped.",
+             toggle=False, trailing=win.poly_spin)
+    for t in (win.arp_check, win.pedal_check):
+        t.toggled.connect(lambda _c: win._recalc_stats())
+    win.poly_spin.valueChanged.connect(lambda _v: win._recalc_stats())
+    rcol.addWidget(chords)
+
+    notation = Card("Notation", icon="edit", collapsible=True, key="notation")
+    win.dash_check = _setting(notation, "Treat '-' as a rest",
+                              "A dash waits for a step instead of pressing the - key.").toggle
+    win.dash_check.toggled.connect(lambda _c: win._recalc_stats())
+    rcol.addWidget(notation)
+
+    for card in (feel, pitch, chords, notation):
+        _remember(win, card)
+    lcol.addStretch(1)
+    rcol.addStretch(1)
+    return _scroll(host)
+
+
+# --------------------------------------------------------------------------
+# Library
+# --------------------------------------------------------------------------
+
+
+def build_library_page(win: "MainWindow") -> QWidget:
+    """Searchable song table with favorites, recents and variants, plus the queue and setlists."""
+    page = QWidget()
+    row = QHBoxLayout(page)
+    manager.spaced(row, 0, 2)
+
+    songs = Card("Songs", icon="library")
+    win.library_panel = LibraryPanel()
+    win.tree = win.library_panel.tree
+    win.load_btn = win.library_panel.load_btn
+    win.delete_btn = win.library_panel.delete_btn
+    songs.add(win.library_panel, 1)
+    row.addWidget(songs, 1)
+
+    side, col = _column(2)
+    queue = Card("Queue", icon="queue")
+    win.queue_box = queue
+    win.queue_panel = QueuePanel(win.tree)
+    win.play_queue_btn = win.queue_panel.play_btn
+    queue.add(win.queue_panel, 1)
+    col.addWidget(queue, 1)
+
+    backup = Card("Backup and history", icon="archive")
+    bb = Button("Archive library backup", "archive")
+    bb.clicked.connect(win._backup)
+    backup.add(_label("Backup copies every song into a timestamped folder.", "hint"))
+    backup.add(bb)
+    win.history_spin = _spin(1, 100, win._prefs.history_keep)
+    backup.add(field("Versions kept per song", win.history_spin,
+                     "Older copies live in the hidden .history folder."))
+    col.addWidget(backup)
+    win.library_side = side
+    win._apply_library_side()
+    manager.changed.connect(win._apply_library_side)
+    row.addWidget(side)
+    return page
+
+
+# --------------------------------------------------------------------------
+# Appearance
+# --------------------------------------------------------------------------
+
+
+def build_appearance_page(win: "MainWindow") -> QWidget:
+    """Themes (with the editor), layout mode, UI scale, corner rounding and the HUD."""
+    host = QWidget()
+    v = QVBoxLayout(host)
+    manager.spaced(v, (0, 0, 1, 1), 2)
+
+    theme = Card("Theme", icon="palette", collapsible=True, key="themes")
+    win.theme_grid = ThemeGrid()
+    win.theme_grid.themeClicked.connect(win._on_theme_clicked)
+    theme.add(win.theme_grid)
+    tr = _hbox(1)
+    win.theme_new_btn = Button("New theme", "plus")
+    win.theme_edit_btn = Button("Edit current", "edit")
+    win.theme_import_btn = Button("Import JSON", "import")
+    win.theme_export_btn = Button("Export JSON", "export")
+    win.theme_delete_btn = Button("Delete", "trash", variant="danger")
+    win.theme_new_btn.clicked.connect(win._new_theme)
+    win.theme_edit_btn.clicked.connect(win._edit_theme)
+    win.theme_import_btn.clicked.connect(win._import_theme)
+    win.theme_export_btn.clicked.connect(win._export_theme)
+    win.theme_delete_btn.clicked.connect(win._delete_theme)
+    for b in (win.theme_new_btn, win.theme_edit_btn, win.theme_import_btn, win.theme_export_btn,
+              win.theme_delete_btn):
+        tr.addWidget(b)
+    tr.addStretch(1)
+    theme.add(tr)
+    win.theme_hint = _label("", "hint")
+    theme.add(win.theme_hint)
+    v.addWidget(_remember(win, theme))
+
+    two = QHBoxLayout()
+    manager.spaced(two, 0, 2)
+
+    layout = Card("Layout", icon="layout_full", collapsible=True, key="layout")
+    win.layout_seg = Segmented([(m.label, m.icon) for m in MODES.values()])
+    win.layout_seg.currentIndexChanged.connect(lambda i: win.set_layout_mode(list(MODES)[i]))
+    layout.add(field("Layout mode", win.layout_seg,
+                     "Full Studio, a smaller Compact window, or a tiny always-on-top Mini Player."))
+    win.scale_combo = Combo()
+    win.scale_combo.addItems(SCALE_CHOICES)
+    win.scale_combo.currentIndexChanged.connect(win._on_scale_choice)
+    layout.add(field("UI scale", win.scale_combo, "Auto picks a size from your screen."))
+    win.corner_slider = AccentSlider()
+    win.corner_slider.setRange(0, 15)
+    win.corner_slider.setValue(win._radius)
+    win.corner_slider.valueChanged.connect(win._on_corner)
+    win.corner_value = _label(str(win._radius), "value")
+    cr = _hbox(1)
+    cr.addWidget(win.corner_slider, 1)
+    cr.addWidget(win.corner_value)
+    cbox = QWidget()
+    cbox.setLayout(cr)
+    layout.add(field("Corner rounding", cbox))
+    win.top_btn = _setting(layout, "Keep window on top", "Stays above the game window.").toggle
+    win.top_btn.toggled.connect(win._toggle_top)
+    win.motion_check = _setting(layout, "Animations", "Fades, slides and hover effects.").toggle
+    win.motion_check.toggled.connect(win._on_motion_toggled)
+    two.addWidget(_remember(win, layout), 1, Qt.AlignmentFlag.AlignTop)
+
+    hud = Card("HUD overlay", icon="hud", collapsible=True, key="hud")
+    win.hud_btn = _setting(hud, "Show HUD overlay", "A click-through overlay on top of the game.").toggle
+    win.hud_btn.toggled.connect(win._toggle_hud)
+    win.hud_edit_btn = _setting(hud, "Edit position and size", "Drag to move, drag the corner to resize.").toggle
+    win.hud_edit_btn.toggled.connect(win._toggle_hud_edit)
+    win.hud_variant_seg = Segmented([VARIANT_LABELS[v] for v in VARIANTS])
+    win.hud_variant_seg.currentIndexChanged.connect(win._on_hud_variant)
+    hud.add(field("Style", win.hud_variant_seg, "Full, a slim bar, the keyboard only, or a falling roll."))
+    win.hud_size_seg = Segmented(list(SIZE_PRESETS))
+    win.hud_size_seg.setCurrentIndex(1)
+    win.hud_size_seg.currentIndexChanged.connect(win._on_hud_size)
+    win.hud_size_note = _label("", "hint")
+    hud.add(field("Size", win.hud_size_seg))
+    hud.add(win.hud_size_note)
+    win.opacity_slider = AccentSlider()
+    win.opacity_slider.setRange(20, 100)
+    win.opacity_slider.setValue(int(round(win._hud.windowOpacity() * 100)) or 85)
+    win.opacity_slider.valueChanged.connect(lambda v: win._hud.set_opacity(v / 100))
+    hud.add(field("Opacity", win.opacity_slider))
+    two.addWidget(_remember(win, hud), 1, Qt.AlignmentFlag.AlignTop)
+    v.addLayout(two)
+
+    about = Card("About and help", icon="note", collapsible=True, key="about")
+    win.about_version = _label(version.version_text(), "rowtitle")
+    about.add(win.about_version)
+    win.about_folder = _label(paths.describe(), "hint")
+    win.about_folder.setWordWrap(True)
+    about.add(win.about_folder)
+    ar = _hbox(1)
+    win.update_check_btn = Button("Check for updates", "refresh")
+    win.update_check_btn.setToolTip("Opens the Releases page in your browser (this app never updates itself)")
+    win.update_check_btn.clicked.connect(win.check_for_updates)
+    win.diag_copy_btn = Button("Copy diagnostics", "copy")
+    win.diag_copy_btn.setToolTip("Version, data folder and the last crash, ready to paste into a bug report")
+    win.diag_copy_btn.clicked.connect(win.copy_diagnostics)
+    win.folder_open_btn = Button("Open songs folder", "library")
+    win.folder_open_btn.clicked.connect(win.open_data_folder)
+    win.welcome_btn = Button("Show welcome", variant="ghost")
+    win.welcome_btn.clicked.connect(lambda: win.maybe_welcome(force=True))
+    for button in (win.update_check_btn, win.diag_copy_btn, win.folder_open_btn, win.welcome_btn):
+        ar.addWidget(button)
+    ar.addStretch(1)
+    about.add(ar)
+    v.addWidget(_remember(win, about))
+    v.addStretch(1)
+    return _scroll(host)
+
+
+# --------------------------------------------------------------------------
+# Hotkeys
+# --------------------------------------------------------------------------
+
+
+def build_hotkeys_page(win: "MainWindow") -> QWidget:
+    """The global hotkeys (editable since Phase 3) and the suspend switch."""
+    host = QWidget()
+    v = QVBoxLayout(host)
+    manager.spaced(v, (0, 0, 1, 1), 2)
+
+    keys = Card("Global hotkeys", icon="keyboard")
+    sr = _hbox(1.5)
+    win.suspend_btn = Button("Suspend hotkeys", "power", hint="F8")
+    win.suspend_btn.setEnabled(win._hotkeys is not None)
+    win.suspend_btn.clicked.connect(win._toggle_suspend)
+    win.suspend_chip = Chip("Hotkeys active", "ok")
+    sr.addWidget(win.suspend_btn)
+    sr.addWidget(win.suspend_chip)
+    sr.addStretch(1)
+    keys.add(sr)
+    keys.add(phase3_ui.hotkey_bindings(win))
+    v.addWidget(keys)
+
+    tips = Card("Good to know", icon="eye")
+    tips.add(_label("If the game runs as administrator, Windows ignores keys sent by a normal program. "
+                    "Run Auto Piano Studio as administrator too.", "hint"))
+    tips.add(_label("The HUD sits on top of windowed and borderless games. Exclusive fullscreen can hide overlays.",
+                    "hint"))
+    for lab in tips.findChildren(QLabel):
+        lab.setWordWrap(True)
+    v.addWidget(tips)
+    v.addStretch(1)
+    return _scroll(host)

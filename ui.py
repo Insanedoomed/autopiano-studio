@@ -1,0 +1,2154 @@
+"""Main window.
+
+The window only reads widgets, builds a ``PlaySettings`` snapshot and asks the
+``Engine`` to play; it never sends input itself. Everything the engine does
+reaches it through Qt signals (queued onto the UI thread).
+
+V2 wraps the V1 logic in a sidebar shell: five pages (see ``pages.py``), three
+layout modes (Full Studio, Compact, Mini Player), a UI-scale setting, live theme
+switching with a crossfade, and remembered theme / layout / window size.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Protocol
+
+import math
+import os
+import time
+
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QVBoxLayout, QWidget)
+
+import categories as cat
+import engine as eng
+import focus_guard
+import game_profiles
+import history
+import library as lib
+import marks as mark_mod
+import pages
+import paths
+import safety
+import song_export
+import storage
+import version
+import welcome as welcome_mod
+from audio import AudioOutput, SwitchBackend
+from containers import PageStack, Sidebar, crossfade
+from editor_tools import SheetEditor
+from engine import (PAUSED, PLAYING, STOPPED, Engine, Job, PlaybackClock,
+                    PlayInfo, PlaySettings, StepInfo, bpm_to_ms, build_plan, format_clock,
+                    ms_to_bpm, parse_sheet, quantize_sheet, scrubber_text, sheet_stats)
+from hud import HudOverlay
+from library_ui import HistoryDialog, ask_category
+from hud_layout import SIZE_PRESETS, VARIANTS, preset_for_size, valid_variant
+from layout_modes import MODE_KEYS, MODES, fit_size, main_mode, valid_mode
+from miniplayer import MiniPlayer
+from phase3 import Phase3Mixin
+from prefs import Prefs
+from style import manager
+from theme_editor import ThemeEditor
+from themes import (Theme, ThemeRegistry, delete_custom_theme, export_json, import_json,
+                    load_custom_themes, save_custom_theme)
+from tokens import auto_scale
+from widgets import Button, KeyCap
+
+APP_TITLE = version.APP_TITLE
+
+#: What drag-and-drop and Open/Import accept.
+OPEN_SUFFIXES = (".txt", ".json", ".zip", ".mid", ".midi")
+OPEN_FILTER = ("Songs and packs (*.txt *.json *.zip *.mid);;Sheet text (*.txt);;Project (*.json);;"
+               "Song pack (*.zip);;MIDI (*.mid);;All files (*.*)")
+
+# Same starting text as the AHK tab memory blocks.
+DEFAULT_TABS = (
+    "=== Track Tab 1 Active ===\n[ceg] [dfa] [egb]",
+    "=== Track Tab 2 Active ===\nInsert alternative sheet music here...",
+    "=== Track Tab 3 Active ===\nInsert scratchpad / mashup notes here...",
+)
+PLACEHOLDER_MARKERS = ("Insert alternative sheet music", "Insert scratchpad")
+
+TRANSPOSE_ITEMS = ("-3 Octaves", "-2 Octaves", "-1 Octave", "None", "+1 Octave", "+2 Octaves",
+                   "+3 Octaves")
+PROFILES = (("Profile Preset: Balanced", 15, 10),
+            ("Profile Preset: Flawless Robot", 0, 0),
+            ("Profile Preset: Concert Pianist", 32, 22))
+IDLE_SCRUBBER = "Timeline idle"
+PAGES = (("Play", "play"), ("Library", "library"), ("Studio", "sliders"),
+         ("Appearance", "palette"), ("Hotkeys", "keyboard"))
+HEADER_KEYS = (("F4", "Play"), ("F5", "Stop"), ("F3", "Pause"), ("F6", "Panic"), ("F7", "HUD"),
+               ("F8", "Suspend"), ("F9", "Theme"), ("F10", "HUD edit"))
+
+
+class HotkeyController(Protocol):
+    """What the window needs from the global-hotkey manager (see main.py)."""
+
+    def toggle_suspend(self) -> None: ...
+
+
+def is_placeholder(text: str) -> bool:
+    """True for empty text or the untouched 'Insert ... here' tab placeholders."""
+    return not text.strip() or any(m in text for m in PLACEHOLDER_MARKERS)
+
+
+class MainWindow(Phase3Mixin, QMainWindow):
+    """Auto Piano Studio main window."""
+
+    def __init__(self, engine: Engine, hud: HudOverlay, folder: Path, settings: QSettings,
+                 hotkeys: HotkeyController | None = None, *, audio: AudioOutput | None = None,
+                 switch: SwitchBackend | None = None, safe_mode: bool = False) -> None:
+        super().__init__()
+        self._engine = engine
+        self._hud = hud
+        self._folder = Path(folder)
+        self._settings = settings
+        self._hotkeys = hotkeys
+        self._audio = audio              # preview / metronome output (None without QtMultimedia)
+        self._switch = switch            # keys to the game, or to the synth in Preview
+        self._prefs = Prefs(settings)
+        self._safe_mode = bool(safe_mode)   # --safe-mode: no hotkeys, no tray, always opens
+
+        self._registry = ThemeRegistry()
+        customs, problems = load_custom_themes(self._folder)
+        for theme in customs:
+            self._registry.add_custom(theme)
+        self._theme_index = self._registry.index_of(self._prefs.theme)
+        self._radius = self._prefs.radius
+        self._scale_pref = self._prefs.scale
+        self._layout_mode = valid_mode(self._prefs.layout_mode)
+        self._last_main = main_mode(self._prefs.last_main_mode)
+        self._editor_dialog: ThemeEditor | None = None
+        self._mode = "ms"                      # AHK TimingMode 1 = ms, 2 = bpm
+        self._loaded_filename = ""             # exact file loaded (Update Current target)
+        self._saved_flags: dict[str, bool] = {}  # sheet text -> the space reading its file uses
+        self._match_target: float | None = None  # length typed into Match length, until tempo changes
+        self._loaded_category = "General"
+        self._library = lib.LibraryIndex(self._folder)
+        self._lib_state = lib.LibraryState.load(self._folder)
+        self._play_offset = 0                  # editor offset of the text the engine is playing
+        self._clock = PlaybackClock()
+        self._plan: eng.Plan | None = None
+        self._play_info: PlayInfo | None = None
+        self._play_editor: SheetEditor | None = None
+        self._pending_step: StepInfo | None = None
+        self._last_recovery = ""
+        self._diag_text = "Idle"
+        self._welcome_dialog = None
+        self._hotkey_restarts = 0
+        self._export_dir: Path | None = None
+        self._active_game = ""
+        self._started_at = time.time()
+        safety.configure(self._folder)
+        safety.register_input(engine.backend)      # every exit path can release its keys
+
+        hud.restore_geometry(settings)
+        hud.geometry_changed.connect(self._on_hud_geometry)
+        self.setWindowTitle(APP_TITLE)
+        manager.configure(self.theme, scale=self._effective_scale(), radius=self._radius,
+                          density=MODES[self._layout_mode].density, animations=self._prefs.animations,
+                          apply=False)
+        self._build_ui()
+        self._wire_engine()
+        self._start_timers()
+        self._on_space_toggled(self.space_check.isChecked())    # highlighters (timers must exist first)
+        self._apply_theme(animate=False)
+        self._refresh_theme_grid()
+        self._setup_library()
+        self._set_mode("ms")                       # also syncs BPM display, stats and HUD context
+        self._sync_appearance_controls()
+        self._apply_layout_mode(self._layout_mode, initial=True)
+        self._phase3_ready = False
+        self.setup_phase3()
+        if problems:
+            self._set_diag(f"Skipped {len(problems)} invalid theme file(s): {problems[0]}")
+        QTimer.singleShot(0, self._offer_recovery)
+
+    # ------------------------------------------------------------ UI building
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        self.setAcceptDrops(True)                  # drop songs / packs / projects onto the window
+        outer = QHBoxLayout(root)
+        manager.spaced(outer, 0, 0)
+
+        self.sidebar = Sidebar()
+        for label, icon in PAGES:
+            self.sidebar.add_page(label, icon)
+        self.hud_nav = self.sidebar.add_action("HUD overlay", "hud", checkable=True)
+        self.mini_nav = self.sidebar.add_action("Mini player", "layout_mini")
+        self.sidebar.currentChanged.connect(self._on_page)
+        self.hud_nav.toggled.connect(self._toggle_hud)
+        self.mini_nav.clicked.connect(lambda _c=False: self.set_layout_mode("mini"))
+        outer.addWidget(self.sidebar)
+
+        content = QVBoxLayout()
+        manager.spaced(content, (3, 2.5, 3, 2.5), 2)
+        head = QHBoxLayout()
+        manager.spaced(head, 0, 1.5)
+        self.page_title = QLabel(PAGES[0][0])
+        self.page_title.setObjectName("display")
+        head.addWidget(self.page_title)
+        head.addStretch(1)
+        self.subtitle = QLabel("")
+        self.subtitle.setObjectName("warn")
+        head.addWidget(self.subtitle)
+        self.chip_box = QWidget()
+        chips = QHBoxLayout(self.chip_box)
+        manager.spaced(chips, 0, 1)
+        for cap, label in HEADER_KEYS:
+            chips.addWidget(KeyCap(cap))
+            hint = QLabel(label)
+            hint.setObjectName("hint")
+            chips.addWidget(hint)
+            chips.addSpacing(manager.metrics.sp(1))
+        head.addWidget(self.chip_box)
+        content.addLayout(head)
+
+        self.stack = PageStack()
+        self.stack.addWidget(pages.build_play_page(self))
+        self.stack.addWidget(pages.build_library_page(self))
+        self.stack.addWidget(pages.build_studio_page(self))
+        self.stack.addWidget(pages.build_appearance_page(self))
+        self.stack.addWidget(pages.build_hotkeys_page(self))
+        content.addWidget(self.stack, 1)
+        outer.addLayout(content, 1)
+
+        self._wire_editor_tools()
+        self.drawer.openChanged.connect(self._on_drawer)
+        self.tune_btn.toggled.connect(lambda on: self.drawer.set_open(on))
+        self._set_diag("Idle")
+        self._update_subtitle(False)
+
+        self.mini = MiniPlayer(self)
+        self.mini.moved.connect(lambda: self._prefs.set_mini_pos(self.mini.x(), self.mini.y()))
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(500)
+        self._size_timer.timeout.connect(self._save_window_geometry)
+
+    # ------------------------------------------------------------- wiring
+
+    def _wire_engine(self) -> None:
+        sig = self._engine.signals
+        sig.started.connect(self._on_started)
+        sig.step.connect(self._on_step)
+        sig.state_changed.connect(self._on_state)
+        sig.finished.connect(self._on_finished)
+        sig.message.connect(lambda m: self._set_diag(m))
+        sig.started.connect(self._hud.on_started)
+        sig.step.connect(self._hud.on_step)
+        sig.state_changed.connect(self._hud.on_state)
+        sig.keys.connect(self._hud.on_keys)
+
+    def _start_timers(self) -> None:
+        self._stats_timer = QTimer(self)
+        self._stats_timer.setSingleShot(True)
+        self._stats_timer.setInterval(120)
+        self._stats_timer.timeout.connect(self._recalc_stats)
+
+        self._flush_timer = QTimer(self)             # ~30 fps editor highlight / scrubber
+        self._flush_timer.setInterval(33)
+        self._flush_timer.timeout.connect(self._flush_step)
+
+        self._live_timer = QTimer(self)              # live countdown + diagnostics
+        self._live_timer.setInterval(250)
+        self._live_timer.timeout.connect(self._live_tick)
+        self._live_timer.start()
+
+        self._watchdog = QTimer(self)                # AHK AutoRecoveryDaemon watchdog half
+        self._watchdog.setInterval(1000)
+        self._watchdog.timeout.connect(self._watchdog_tick)
+        self._watchdog.start()
+
+        self._autosave = QTimer(self)                # often enough to survive a crash mid-typing
+        self._autosave.setInterval(5000)
+        self._autosave.timeout.connect(self._autosave_tick)
+        self._autosave.start()
+
+    # ------------------------------------------------------------- helpers
+
+    @property
+    def _queue(self) -> list[str]:
+        """The queued song names, in order (the queue list is the single source of truth)."""
+        return self.queue_panel.names()
+
+    @property
+    def hud(self) -> HudOverlay:
+        return self._hud
+
+    @property
+    def editor(self) -> SheetEditor:
+        return self.editors[self.tabs.currentIndex()]
+
+    def _set_diag(self, text: str) -> None:
+        self._diag_text = text
+        self.diag.setText(f"{text}  \u00b7  Queue {len(self._queue)}")
+
+    def _update_subtitle(self, suspended: bool) -> None:
+        banner = getattr(self, "_hotkey_banner", "")
+        if self._safe_mode:
+            text = "Safe mode: no global hotkeys, no tray"
+        elif banner:
+            text = banner
+        elif suspended:
+            text = "Hotkeys suspended \u2013 press F8 to resume"
+        else:
+            text = ""
+        self.subtitle.setText(text)
+        self.subtitle.setVisible(bool(text))
+
+    def _settings_from_ui(self) -> PlaySettings:
+        return PlaySettings(
+            delay_ms=self.delay_spin.value(),
+            tempo_exact=self._mode == "bpm",        # BPM mode plays the exact tempo you typed
+            speed=self.speed_slider.value() / 10.0,
+            humanize_on=self.human_check.isChecked(),
+            humanize_ms=self.human_spin.value(),
+            strum_on=self.chord_check.isChecked(),
+            strum_ms=self.strum_spin.value(),
+            fatigue_on=self.fatigue_check.isChecked(),
+            sustain=self.pedal_check.isChecked(),
+            arpeggio=self.arp_check.isChecked(),
+            polyphony=self.poly_spin.value(),
+            invert_case=self.invert_check.isChecked(),
+            transpose_octaves=self.trans_combo.currentIndex() - 3,
+            dash_is_rest=self.dash_check.isChecked(),
+            space_is_separator=self.space_check.isChecked(),
+            loop_start_pct=float(self.loop_start.value()),
+            loop_end_pct=float(self.loop_end.value()),
+            tempo_changes=self._tempo_changes(),
+        ).normalized()
+
+    def _push_hud_context(self) -> None:
+        st = self._settings_from_ui()
+        delay = eng.effective_delay_ms(st.delay_ms, st.speed, st.sustain)
+        self._hud.set_context(self.song_name.text().strip() or "Untitled", max(eng.MIN_DELAY_MS, delay),
+                              st.speed, int(self.div_combo.currentText()))
+
+    @staticmethod
+    def _silent(widget: QWidget, fn) -> None:
+        """Run ``fn`` with the widget's signals blocked (set a control without side effects)."""
+        widget.blockSignals(True)
+        try:
+            fn()
+        finally:
+            widget.blockSignals(False)
+
+    # ------------------------------------------------------------- tempo
+
+    def _block(self, widget: QWidget, value) -> None:
+        widget.blockSignals(True)
+        try:
+            widget.setValue(value)
+        finally:
+            widget.blockSignals(False)
+
+    def _on_tempo_edit(self, source: str) -> None:
+        if source == "bpm" and self._mode != "bpm":
+            self._set_mode("bpm")            # typing the BPM is asking for the exact BPM
+            return
+        self._sync_tempo(source)
+
+    def _sync_tempo(self, source: str) -> None:
+        """Keep delay (ms), BPM and division consistent (BPM is the truth in BPM mode)."""
+        div = int(self.div_combo.currentText())
+        if self._mode == "bpm":
+            self._block(self.delay_spin, bpm_to_ms(self.bpm_spin.value(), div))
+        else:
+            self._block(self.bpm_spin, round(ms_to_bpm(self.delay_spin.value(), div), 2))
+        self.update_metronome()
+        self._recalc_stats()
+        self._push_hud_context()
+
+    def _toggle_mode(self) -> None:
+        self._set_mode("bpm" if self._mode == "ms" else "ms")
+
+    def _set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.mode_seg.set_current_silent(1 if mode == "bpm" else 0)
+        self.delay_spin.setEnabled(mode == "ms")
+        self.bpm_spin.setEnabled(True)           # a typed BPM switches the mode itself
+        self._sync_tempo("mode")
+
+    def _on_speed(self, value: int) -> None:
+        speed = value / 10.0
+        self.speed_label.setText(f"{speed}x")
+        self._engine.set_speed(speed)            # live, like the AHK slider
+        self._recalc_stats()
+        self._push_hud_context()
+
+    @staticmethod
+    def _parse_length(text: str) -> float | None:
+        """Seconds from ``mm:ss``, ``m:ss``, ``h:mm:ss`` or plain seconds (``186``), else None."""
+        text = text.strip().replace(",", ".")
+        if not text:
+            return None
+        parts = text.split(":")
+        if len(parts) > 3:
+            return None
+        try:
+            secs = 0.0
+            for part in parts:
+                secs = secs * 60 + float(part or 0)
+        except ValueError:
+            return None
+        return secs if secs > 0 else None
+
+    def _on_length_edit(self) -> None:
+        """Set the BPM so the sheet lasts as long as the length printed next to it."""
+        st = self._settings_from_ui()
+        parsed = parse_sheet(self.editor.toPlainText(), st.dash_is_rest, st.space_is_separator)
+        full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)   # the printed length is the sheet's
+        steps = len(build_plan(parsed, full).steps) if parsed.events else 0
+        target = self._parse_length(self.length_edit.text())
+        if target is None or not steps:
+            self._set_diag("Match length: type the sheet's length as mm:ss (for example 3:06).")
+            return
+        div = self._best_division(steps, target, st)
+        if div != int(self.div_combo.currentText()):
+            self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(div)))
+        bpm, _delay = eng.fit_length_bpm(steps, target, st, div)
+        self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(bpm))
+        self._set_mode("bpm")                        # exact grid: Humanize / Fatigue are skipped
+        st = self._settings_from_ui()
+        full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)
+        achieved = build_plan(parsed, full).duration_s(full)   # the whole sheet, not just a loop
+        step_ms = eng.effective_delay_ms(st.delay_ms, st.speed, st.sustain)
+        miss = "" if abs(achieved - target) <= max(1.0, target * 0.01) else (
+            f"; the step cannot go that far, so it plays {self._fmt_duration(achieved)}")
+        self._set_diag(f"Match length {self._fmt_duration(target)}: {bpm:g} BPM, Division {div}, "
+                       f"{step_ms} ms per step, {self._fmt_duration(achieved)}{miss}")
+        self._match_target = target
+
+    def _best_division(self, steps: int, seconds: float, st: PlaySettings) -> int:
+        """The grid whose fitted BPM lands closest to the Target BPM on screen."""
+        div = int(self.div_combo.currentText())
+        if st.delay_ms <= 0:
+            return div
+        target, best = eng.ms_to_bpm(st.delay_ms, div), None
+        for option in (4, 8, 16):
+            bpm, _ms = eng.fit_length_bpm(steps, seconds, st, option)
+            gap = abs(math.log(bpm / target))
+            if best is None or gap < best:
+                div, best = option, gap
+        return div
+
+    def _on_paste(self, whole: bool) -> None:
+        """A pasted site sheet separates its notes with spaces, so read it that way at once."""
+        if not whole:
+            return                                # a snippet in a saved song never changes its reading
+        self._match_target = None
+        text = self.editor.toPlainText()
+        if self.space_check.isChecked():
+            return
+        st = self._settings_from_ui()
+        steps = len(build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st).steps)
+        if not self._looks_like_site_copy(text, steps):
+            return
+        self._silent(self.space_check, lambda: self.space_check.setChecked(True))
+        if self.mode_seg.currentIndex() == 1:         # BPM grid: the site's groups are eighth notes
+            self._silent(self.div_combo, lambda: self.div_combo.setCurrentText("8"))
+            self._sync_tempo("div")                   # keep the step (and the stats) in sync
+        self.editor.set_space_is_separator(True)      # highlight this tab as the site reads it
+        self._recalc_stats()
+        if self.mode_seg.currentIndex() == 1:
+            self._set_diag("Pasted sheet: spaces only separate the notes, and its groups are eighth "
+                           "notes (Division 8). Type its printed length in Match length for that time.")
+        else:
+            self._set_diag("Pasted sheet: spaces only separate the notes. Type its printed length in "
+                           "Match length for the exact time.")
+
+    @staticmethod
+    def _looks_like_site_copy(text: str, steps: int) -> bool:
+        """True when most of the sheet's steps are spaces, the way a site copy writes them."""
+        return steps > 40 and text.count(" ") >= max(20, steps * 0.3)
+
+    def _explain_space_reading(self, text: str, st: PlaySettings, plan: eng.Plan) -> None:
+        """Say what both readings of an unsaved sheet cost, for the range that will play."""
+        if not plan.steps or text.strip() in self._saved_flags:
+            self.space_note.setVisible(False)     # a saved song keeps the reading it was made with
+            return
+        if not self._looks_like_site_copy(text, len(plan.steps)):
+            self.space_note.setVisible(False)
+            return
+        alt_st = replace(st, space_is_separator=not st.space_is_separator)
+        alt = build_plan(parse_sheet(text, st.dash_is_rest, alt_st.space_is_separator), alt_st)
+        this = f"{len(plan.steps)} steps, {self._fmt_duration(plan.duration_s(st))}"
+        other = f"{len(alt.steps)} steps, {self._fmt_duration(alt.duration_s(alt_st))}"
+        if st.space_is_separator:
+            self.space_note.setText(f"On, spaces only separate the notes: {this}. "
+                                    f"Off, every space is a rest: {other}.")
+        else:
+            self.space_note.setText(f"Off, every space is a rest: {this}. "
+                                    f"On, they only separate the notes: {other}.")
+        self.space_note.setVisible(True)
+
+    def _on_profile(self, index: int) -> None:
+        """A profile preset changes the humanize / strum values and its own switches."""
+        self.apply_profile(index)
+
+    # ------------------------------------------------------------- stats
+
+    def _schedule_stats(self) -> None:
+        self._stats_timer.start()
+
+    def _remap_marks(self, old: str) -> None:
+        """Keep the tempo marks and bookmarks on the same notes after an edit."""
+        if not getattr(self, "_marks", None):
+            return
+        new = self.editor.toPlainText()
+        if new != old:
+            self._marks = mark_mod.remap_for_text_change(self._marks, old, new)
+            self._refresh_marks()
+
+    def _recalc_stats(self) -> None:
+        self.ruler.set_loop(float(self.loop_start.value()), float(self.loop_end.value()))
+        text = self.editor.toPlainText()
+        if not text:
+            self.stat_notes.set_value("0")
+            self.stat_chords.set_value("0")
+            self.stat_duration.set_value("0s")
+            self.space_note.setVisible(False)
+            if self._engine.state == STOPPED:          # a live run owns the labels while it plays
+                self.refresh_song_stats("", self._settings_from_ui())
+            return
+        if self._engine.state != STOPPED:
+            return                                # the live countdown owns the label while playing
+        st = self._settings_from_ui()
+        parsed = parse_sheet(text, st.dash_is_rest, st.space_is_separator)
+        plan = build_plan(parsed, st)
+        self._explain_space_reading(text, st, plan)
+        stats = sheet_stats(parsed.events)
+        self.stat_notes.set_value(str(stats.notes))
+        self.stat_chords.set_value(str(stats.chords))
+        secs = plan.duration_s(st)
+        self.stat_duration.set_value(self._fmt_duration(secs))
+        if self._match_target is not None:            # the match is the whole sheet, whatever the loop
+            full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)
+            whole = build_plan(parsed, full).duration_s(full)
+            if abs(whole - self._match_target) > max(1.0, self._match_target * 0.01):
+                self._set_diag(f"Match length was {self._fmt_duration(self._match_target)}; these "
+                               f"settings play {self._fmt_duration(whole)} - type the length again.")
+        self.refresh_song_stats(text, st, parsed)  # reuses the parse above
+
+    @staticmethod
+    def _fmt_duration(seconds: float) -> str:
+        s = int(round(seconds))
+        return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
+
+    def _on_tab_change(self, index: int) -> None:
+        check = getattr(self, "space_check", None)      # not built yet during the first tab
+        if check is not None:
+            saved = self._saved_flags.get(self.editor.toPlainText().strip())
+            if saved is not None and saved != check.isChecked():
+                self._silent(check, lambda: check.setChecked(saved))
+                self.editor.set_space_is_separator(saved)    # this sheet's own reading
+        self._recalc_stats()
+        self._refresh_find()
+
+    # ------------------------------------------------------------- playback
+
+    def play(self) -> None:
+        """F4 / PLAY: play the active sheet (after the 3-2-1 when it is on)."""
+        if self._engine.state != STOPPED or self.count_in_pending():
+            return
+        self._check_admin_hint()
+        if is_placeholder(self.editor.toPlainText()):
+            self._set_diag("Canceled Run. Active Sheet Block Empty.")
+            return
+        if self.start_count_in(self._play_now):
+            return
+        self._play_now()
+
+    def _play_now(self) -> None:
+        """Start the active sheet (the count-in has already run)."""
+        text = self.editor.toPlainText()
+        if is_placeholder(text):
+            self._set_diag("Canceled Run. Active Sheet Block Empty.")
+            return
+        st = self._game_adjusted_settings(self._settings_from_ui())
+        title = self.song_name.text().strip() or "Untitled"
+        if not build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st).steps:
+            self._set_diag("Canceled Run. Nothing to play in the Loop Start/End range.")
+            return
+        self._play_editor, self._play_offset = self.editor, 0
+        self._play_mode = "cursor"
+        self._engine.start([Job(title, text, st, from_editor=True)], self.rpt_check.isChecked())
+        self._touch_recent(self._loaded_filename[:-4] if self._loaded_filename else "")
+
+    def play_queue(self) -> None:
+        """Play the queued tracks in order, each at its own saved tempo."""
+        if self._engine.state != STOPPED or self.count_in_pending() or not self._queue:
+            return
+        if self.start_count_in(self._play_queue_now):
+            return
+        self._play_queue_now()
+
+    def _play_queue_now(self) -> None:
+        """The queue's own start (the wrapper ran the count-in)."""
+        if self._engine.state != STOPPED:
+            return
+        if not self._queue:
+            self._set_diag("Queue is empty. Select a track and use Add To Queue.")
+            return
+        base = self._game_adjusted_settings(self._settings_from_ui())
+        jobs: list[Job] = []
+        for name in self._queue:
+            path = storage.song_path(self._folder, name)
+            try:
+                song = storage.read_song(path)
+            except OSError:
+                self._set_diag(f"Skipped missing track '{name}'.")
+                continue
+            st = replace(
+                base,
+                delay_ms=song.resolved_delay() or base.delay_ms,
+                tempo_exact=song.exact_tempo,        # a legacy/ms file keeps the AHK delay it was tuned with
+                speed=song.speed if song.speed is not None else base.speed,
+                transpose_octaves=song.transpose if song.transpose is not None else base.transpose_octaves,
+                humanize_ms=song.humanize if song.humanize is not None else base.humanize_ms,
+                strum_ms=song.strum if song.strum is not None else base.strum_ms,
+                space_is_separator=(song.space_is_separator if song.space_is_separator is not None
+                                    else base.space_is_separator),
+                tempo_changes=mark_mod.tempo_changes_for(mark_mod.from_extras(song.extras),
+                                                          int(self.div_combo.currentText())),
+            ).normalized()
+            jobs.append(Job(name, song.sheet, st, from_editor=False))
+        if not jobs:
+            return
+        self._play_editor, self._play_offset = None, 0
+        self._engine.start(jobs, self.rpt_check.isChecked())
+
+    def stop(self) -> None:
+        """F5 / STOP (it also cancels a running count-in, so nothing starts)."""
+        self.cancel_count_in()
+        self.cancel_resume()
+        self._engine.stop()
+
+    def toggle_pause(self) -> None:
+        """F3 / PAUSE: pause or resume (only while a run is active)."""
+        if self._engine.state != STOPPED:
+            self._engine.toggle_pause()
+
+    def on_hotkey(self, name: str) -> None:
+        """Slot for the global hotkey manager."""
+        {"play": self.play, "stop": self.stop, "pause": self.toggle_pause,
+         "theme": self.cycle_theme, "hud": self.toggle_hud, "panic": self.panic,
+         "hud_edit": self.toggle_hud_edit_hotkey}.get(name, lambda: None)()
+
+    def toggle_hud(self) -> None:
+        """F7: show or hide the HUD overlay."""
+        on = not self._hud.isVisible()
+        self._toggle_hud(on)
+        self._set_diag("HUD on" if on else "HUD off")
+
+    def on_hotkeys_suspended(self, suspended: bool) -> None:
+        self._update_subtitle(suspended)
+        self.suspend_btn.setText("Resume hotkeys" if suspended else "Suspend hotkeys")
+        self.suspend_chip.set_state("Hotkeys suspended" if suspended else "Hotkeys active",
+                                    "warn" if suspended else "ok")
+
+    def on_hotkey_failed(self, names: str) -> None:
+        self._set_diag(f"Could not register hotkey(s): {names} (used by another program?)")
+
+    def _toggle_suspend(self) -> None:
+        if self._hotkeys is not None:
+            self._hotkeys.toggle_suspend()
+
+    # ---- engine signal slots (UI thread) ----
+
+    def _on_started(self, info: PlayInfo) -> None:
+        self._play_info = info
+        self._plan = info.plan
+        self._clock.on_started(info)
+        self.restart_metronome()
+        self._pending_step = None
+        if info.track_count > 1:
+            self._set_diag(f"Queue {info.track_index + 1}/{info.track_count}: {info.title}")
+        self.current_song.setText(info.title)
+        self.queue_panel.set_playing(info.track_index if (info.track_count > 1 and not info.from_editor) else -1)
+        if not info.from_editor:
+            self._touch_recent(info.title)
+        self._flush_timer.start()
+
+    def _on_step(self, step: StepInfo) -> None:
+        self._clock.on_step(step)
+        self._pending_step = step
+        self.metro_follow(step)                   # the clicks follow tempo marks
+
+    def _on_state(self, state: str) -> None:
+        if state == STOPPED and self._engine.state != STOPPED:
+            return                                   # stale: a new run already started
+        self._clock.on_state(state)
+        playing = state != STOPPED
+        self.play_btn.setEnabled(not playing)
+        self.play_queue_btn.setEnabled(not playing)
+        self.pause_btn.setText("Resume" if state == PAUSED else "Pause")
+        self.pause_btn.set_icon_name("play" if state == PAUSED else "pause")
+        if state == PAUSED:
+            self.progress_label.setText("Paused")
+        elif state == PLAYING:
+            self._flush_timer.start()
+        elif state == STOPPED:
+            self._reset_play_ui()
+
+    def _on_finished(self, reason: str) -> None:
+        text = {"completed": "Finished.", "stopped": "Stopped.", "empty": "Nothing to play.",
+                "watchdog": "Fixed Deadlock Macro Freeze State.", "error": "Stopped after an error."}
+        self._set_diag(text.get(reason, reason))
+
+    def _reset_play_ui(self) -> None:
+        """What the AHK StopSong label did."""
+        self._flush_timer.stop()
+        self._pending_step = None
+        self._plan = None
+        self._play_info = None
+        for ed in self.editors:
+            ed.clear_highlight()
+        self._play_editor = None
+        self.queue_panel.set_playing(-1)
+        self.ruler.set_progress(0.0, False)
+        self.progress_label.setText("Progress: Idle")
+        self.active_note.setText("Trigger: None")
+        self.scrubber.setText(IDLE_SCRUBBER)
+        self.current_song.setText(self._loaded_filename[:-4] if self._loaded_filename else "No File Loaded")
+        self._recalc_stats()
+
+    def _flush_step(self) -> None:
+        """Apply the newest step to the editor highlight, scrubber and labels (~30 fps)."""
+        step, plan = self._pending_step, self._plan
+        if step is None or plan is None or step.index >= len(plan.steps):
+            return
+        self._pending_step = None
+        ev = plan.steps[step.index]
+        self.scrubber.setText(scrubber_text(plan.cleaned, ev.start, ev.end))
+        if ev.keys:
+            self.active_note.setText(f"Trigger: {ev.keys}")
+        if self._play_editor is not None and self._play_info and self._play_info.from_editor:
+            self._play_editor.highlight(ev.src_start + self._play_offset, ev.src_end + self._play_offset)
+
+    def _live_tick(self) -> None:
+        if self._engine.state == STOPPED or self._clock.step is None:
+            return
+        step = self._clock.step
+        frac = self._clock.progress()
+        pct = round(frac * 100)
+        self.ruler.set_progress(frac, True)
+        if self._engine.state == PLAYING:
+            self.progress_label.setText(f"Progress: {pct}%")
+        self.stat_duration.set_value(self._fmt_duration(self._clock.remaining()))
+        if self._engine.state == PLAYING:
+            self._set_diag(f"Engine NPS: {step.nps:.2f} | Timing error avg {step.avg_late_ms:.1f} ms, "
+                           f"max {step.max_late_ms:.1f} ms | Step {step.index + 1}/{step.total}")
+
+    def _watchdog_tick(self) -> None:
+        """Free a stalled playback thread; the timeout is always longer than one chord."""
+        if self._engine.state != PLAYING:
+            return
+        timeout = safety.watchdog_seconds(self._settings_from_ui())
+        if self._engine.heartbeat_age() > timeout:
+            self._engine.force_reset()
+            safety.release_all("watchdog")
+
+    # ------------------------------------------------------------- recovery
+
+    def _autosave_tick(self) -> None:
+        text = self.editor.toPlainText()
+        if text and text != self._last_recovery:
+            try:
+                storage.write_recovery(self._folder, text)
+                self._last_recovery = text
+            except OSError as exc:
+                self._set_diag(f"Autosave failed: {exc}")
+
+    def _offer_recovery(self) -> None:
+        # Only a sheet from an earlier run is a crash: this session's own autosave is not.
+        try:
+            if (self._folder / storage.RECOVERY_NAME).stat().st_mtime >= self._started_at - 1.0:
+                return
+        except OSError:
+            pass
+        text = storage.read_recovery(self._folder)
+        if text is None:
+            return
+        if is_placeholder(text) or text.strip() == DEFAULT_TABS[0].strip():
+            storage.clear_recovery(self._folder)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Auto-Recovery")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("The last session ended without a clean exit.\n"
+                    f"An autosaved sheet ({len(text)} characters) was found.\n\n"
+                    "Restore it into Track Tab 1?")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if box.exec() == QMessageBox.StandardButton.Yes:
+            self.tabs.setCurrentIndex(0)
+            self.editors[0].replace_text(text)
+            self._set_diag("Recovered the autosaved sheet into Track Tab 1.")
+        else:
+            storage.clear_recovery(self._folder)
+
+    # ------------------------------------------------------------- library
+
+    def _setup_library(self) -> None:
+        """Connect the library table and the queue, restore the remembered view, fill both."""
+        panel = self.library_panel
+        panel.set_model(self._library, self._lib_state)
+        panel.group_toggle.setChecked(self._prefs.library_group)
+        panel.filter_seg.set_current_silent(self._prefs.library_filter)
+        key, desc = self._prefs.library_sort()
+        panel.set_sort(key, desc)
+        panel.action.connect(self._on_library_action)
+        panel.selectionChanged.connect(self._on_library_selection)
+        panel.viewChanged.connect(self._remember_library_view)
+        panel.categoryAction.connect(self._on_category_action)
+        queue = self.queue_panel
+        queue.changed.connect(lambda: self._set_diag(self._diag_text))
+        queue.playRequested.connect(self.play_queue)
+        queue.setlistSave.connect(self._setlist_save)
+        queue.setlistLoad.connect(self._setlist_load)
+        queue.setlistDelete.connect(self._setlist_delete)
+        self.history_btn.clicked.connect(lambda: self._show_history(None))
+        self.history_spin.valueChanged.connect(lambda v: setattr(self._prefs, "history_keep", v))
+        self._refresh_tree()
+        self._refresh_setlists()
+
+    def _song_duration(self, name: str) -> float | None:
+        info = self._library.get(name)
+        return info.duration_s if info else None
+
+    def _remember_library_view(self) -> None:
+        panel = self.library_panel
+        self._prefs.library_group = panel.group_toggle.isChecked()
+        self._prefs.library_filter = panel.filter_seg.currentIndex()
+        self._prefs.set_library_sort(*panel.sort_state())
+
+    def _refresh_tree(self, select: str | list[str] | None = None) -> None:
+        """Rescan the folder (only changed files are re-read) and rebuild the table."""
+        self._library.refresh()
+        self.queue_panel.set_duration_lookup(self._song_duration)
+        self.library_panel.rebuild(select)
+        self._refresh_category_choices()
+        if self._library.problems:
+            self._set_diag(f"Could not read {len(self._library.problems)} song file(s): {self._library.problems[0]}")
+
+    def _selected_name(self) -> str | None:
+        names = self.library_panel.selected_names()
+        return names[0] if names else None
+
+    def _on_library_selection(self, names: list[str]) -> None:
+        if len(names) == 1 and self._engine.state == STOPPED:
+            self.current_song.setText(names[0])
+
+    def _on_tree_select(self) -> None:
+        self._on_library_selection(self.library_panel.selected_names())
+
+    def _touch_recent(self, name: str) -> None:
+        if name and self._library.get(name) is not None:
+            self._lib_state.touch_recent(name)
+            self._lib_state.save()
+
+    def _on_library_action(self, action: str, names: list[str]) -> None:
+        if action == "load":
+            self._load_name(names[0])
+        elif action == "export_pack":
+            self._export_songs(names, song_export.PACK)
+        elif action == "export_sheets":
+            self._export_songs(names, song_export.SHEET)
+        elif action == "queue":
+            self.queue_panel.add(names)
+            self._set_diag(f"Added {len(names)} song(s) to the queue")
+        elif action == "favorite":
+            self._toggle_favorites(names)
+        elif action == "category":
+            self._set_category_for(names)
+        elif action == "rename":
+            self._rename_song(names[0])
+        elif action == "history":
+            self._show_history(names[0])
+        elif action == "delete":
+            self._delete_songs(names)
+
+    def _toggle_favorites(self, names: list[str]) -> None:
+        on = not all(self._lib_state.is_favorite(n) for n in names)
+        for n in names:
+            self._lib_state.set_favorite(n, on)
+        self._lib_state.save()
+        self.library_panel.rebuild(names)
+
+    def _song_from_ui(self, category: str) -> storage.SongData:
+        return storage.SongData(
+            sheet=self.editor.toPlainText(), delay_ms=self.delay_spin.value(), category=category,
+            bpm=self.bpm_spin.value(), beat_div=int(self.div_combo.currentText()), mode=self._mode,
+            speed=self.speed_slider.value() / 10.0, transpose=self.trans_combo.currentIndex() - 3,
+            humanize=self.human_spin.value(), strum=self.strum_spin.value(),
+            space_is_separator=self.space_check.isChecked(), extras=self.song_extras())
+
+    def _snapshot_history(self, path: Path) -> None:
+        """Keep the file's current bytes in ``.history`` before it is overwritten."""
+        try:
+            history.snapshot(self._folder, path, self._prefs.history_keep)
+        except OSError as exc:
+            self._set_diag(f"Could not save a history copy: {exc}")
+
+    def _save_new(self) -> None:
+        raw = self.song_name.text()
+        if not raw.strip():
+            return                                   # AHK: empty title -> do nothing
+        name = storage.sanitize_filename(raw)
+        if not name:
+            QMessageBox.warning(self, "Save New", "That title cannot be used as a file name.")
+            return
+        category = self._valid_category()
+        if category is None:
+            return
+        path = storage.song_path(self._folder, name)
+        if path.exists():
+            answer = QMessageBox.question(self, "Save New", f"'{path.name}' already exists. Overwrite it?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._snapshot_history(path)
+        try:
+            storage.write_song(path, self._song_from_ui(category))
+        except OSError as exc:
+            QMessageBox.critical(self, "Save New", f"Could not save the file:\n{exc}")
+            return
+        self._loaded_filename, self._loaded_category = path.name, category
+        self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self._refresh_tree(name)
+        self._set_diag(f"File cataloged into local repository: {path.name}")
+
+    def _update_current(self) -> None:
+        target = self._loaded_filename or (f"{self.song_name.text()}.txt" if self.song_name.text() else "")
+        if target in ("", ".txt"):
+            QMessageBox.warning(self, "Update Warning",
+                                "No active database file has been loaded to update yet. "
+                                "Use 'Save New' first.")
+            return
+        category = self._valid_category()
+        if category is None:
+            return
+        path = self._folder / target
+        self._snapshot_history(path)
+        try:
+            storage.write_song(path, self._song_from_ui(category))
+        except OSError as exc:
+            QMessageBox.critical(self, "Update Current", f"Could not save the file:\n{exc}")
+            return
+        self._loaded_category = category
+        self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self._refresh_tree(path.stem)
+        self._set_diag(f"Context rewritten to {target}")
+
+    # ------------------------------------------------------ save / export / import
+
+    def _ask_name(self, title: str, prompt: str, default: str = "") -> str:
+        name, ok = QInputDialog.getText(self, title, prompt, text=default)
+        return name if ok else ""
+
+    def _save(self) -> None:
+        """The Song card's Save: update the loaded file, or name and save a new song."""
+        if self._loaded_filename:
+            self._update_current()
+            return
+        raw = self.song_name.text().strip()
+        if not raw or raw == "New Track":
+            raw = self._ask_name("Save song", "Name for this song:", raw or "New Track")
+            if not raw.strip():
+                return
+            self.song_name.setText(raw)
+        self._save_new()
+
+    def _save_copy(self) -> None:
+        """Save the sheet as a new file; the loaded original is never touched."""
+        base = self.song_name.text().strip() or "New Track"
+        if not base.casefold().endswith(" copy"):
+            base = f"{base} copy"
+        name = self._ask_name("Save a copy", "Name for the copy:", base)
+        if not name.strip():
+            return
+        stem = storage.sanitize_filename(name)
+        if not stem:
+            QMessageBox.warning(self, "Save a copy", "That name cannot be used as a file name.")
+            return
+        category = self._current_category()
+        path = storage.song_path(self._folder, stem)
+        if path.exists():
+            if QMessageBox.question(self, "Save a copy",
+                                    f"'{path.name}' already exists. Overwrite it?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            self._snapshot_history(path)
+        try:
+            storage.write_song(path, self._song_from_ui(category))
+        except OSError as exc:
+            QMessageBox.critical(self, "Save a copy", f"Could not save the file:\n{exc}")
+            return
+        self._loaded_filename, self._loaded_category = path.name, category
+        self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self.song_name.setText(stem)
+        self.current_song.setText(stem)
+        self._refresh_tree(stem)
+        self._set_diag(f"Saved a copy: {path.name} (the earlier file was left as it was)")
+
+    def _export_dir_start(self) -> Path:
+        if self._export_dir is None:
+            last = self._prefs.text("export/last_dir")
+            self._export_dir = Path(last) if last and Path(last).is_dir() else paths.exports_dir()
+        return self._export_dir
+
+    def _remember_export_dir(self, path: Path) -> None:
+        self._export_dir = Path(path)
+        self._prefs.set_text("export/last_dir", str(self._export_dir))
+
+    def song_for_export(self) -> storage.SongData:
+        """The song to export: while playing, the file on disk (never half-typed text)."""
+        if self._engine.state != STOPPED and self._loaded_filename:
+            try:
+                song = storage.read_song(self._folder / self._loaded_filename)
+                song.name = Path(self._loaded_filename).stem
+                return song
+            except OSError:
+                pass
+        song = self._song_from_ui(self._current_category())
+        song.name = self.song_name.text().strip() or (
+            Path(self._loaded_filename).stem if self._loaded_filename else "song")
+        return song
+
+    def _export_menu(self) -> None:
+        menu = QMenu(self)
+        for kind in song_export.KINDS:
+            menu.addAction(song_export.KIND_LABELS[kind], lambda k=kind: self._export_current(k))
+        menu.exec(QCursor.pos())
+        menu.deleteLater()
+
+    def _export_current(self, kind: str) -> Path | None:
+        song = self.song_for_export()
+        folder = self._export_dir_start()
+        chosen, _filter = QFileDialog.getSaveFileName(
+            self, f"Export {song_export.KIND_LABELS[kind]}",
+            str(folder / song_export.filename_for(song, kind)), song_export.FILTERS[kind])
+        if not chosen:
+            return None
+        return self._export_to(Path(chosen), kind, song)
+
+    def _export_to(self, path: Path, kind: str,
+                   song: storage.SongData | None = None) -> Path | None:
+        """Write one export (asking before an overwrite); returns the path or ``None``."""
+        song = song or self.song_for_export()
+        if path.exists() and QMessageBox.question(
+                self, "Export", f"'{path.name}' already exists. Overwrite it?") \
+                != QMessageBox.StandardButton.Yes:
+            return None
+        try:
+            written = song_export.export_song(song, kind, path.parent, name=path.name,
+                                              overwrite=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export", f"Could not export:\n{exc}")
+            self._set_diag(f"Export failed: {exc}")
+            return None
+        self._remember_export_dir(path.parent)
+        self._set_diag(f"Exported {written.name} to {written.parent}")
+        return written
+
+    def _copy_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("Sheet text (paste into a piano site)", lambda: self._copy("sheet"))
+        menu.addAction("V1 text (delay + category + sheet)", lambda: self._copy("v1"))
+        menu.exec(QCursor.pos())
+        menu.deleteLater()
+
+    def _copy(self, kind: str = "sheet") -> str:
+        """Copy the sheet (``sheet``) or the whole V1 file text (``v1``) to the clipboard."""
+        song = self.song_for_export()
+        text = song_export.sheet_text(song) if kind == "sheet" else song_export.v1_text(song)
+        QApplication.clipboard().setText(text)
+        self._set_diag("Copied the sheet to the clipboard" if kind == "sheet"
+                       else "Copied the V1 text to the clipboard")
+        return text
+
+    def _new_song(self) -> bool:
+        """Empty editor for a new song (asking before dropping unsaved text)."""
+        text = self.editor.toPlainText()
+        if not is_placeholder(text) and \
+                QMessageBox.question(self, "New song", "Clear the editor and start a new song?") \
+                != QMessageBox.StandardButton.Yes:
+            return False
+        self._loaded_filename = ""
+        self._loaded_category = cat.DEFAULT_CATEGORY
+        self._match_target = None
+        self.editor.replace_text("")
+        self._saved_flags.clear()
+        self.song_name.setText("New Track")
+        self.current_song.setText("No File Loaded")
+        self.category_combo.setEditText(cat.DEFAULT_CATEGORY)
+        self._marks = []
+        self._refresh_marks()
+        self._set_mode("ms")
+        self._recalc_stats()
+        self._set_diag("New song: type or paste a sheet, then Save")
+        return True
+
+    def _load_song_data(self, song: storage.SongData, name: str = "") -> None:
+        """Put a song that is not (yet) a library file into the editor."""
+        self._loaded_filename = ""
+        self._loaded_category = song.category
+        self.category_combo.setEditText(cat.normalize_category(song.category))
+        self.editor.replace_text(song.sheet)
+        self._saved_flags[self.editor.toPlainText().strip()] = bool(song.space_is_separator)
+        label = name or song.name or "New Track"
+        self.song_name.setText(label)
+        self.current_song.setText(label)
+        self._apply_song_settings(song)
+        self._recalc_stats()
+        self._set_diag(f"Opened {label} - press Save to keep it in your library")
+
+    def _open_dialog(self) -> None:
+        chosen, _filter = QFileDialog.getOpenFileName(
+            self, "Open a song or pack", str(self._export_dir_start()), OPEN_FILTER)
+        if chosen:
+            self._open_path(Path(chosen))
+
+    def _open_path(self, path: Path) -> bool:
+        """Open/import a dropped or chosen file (``.txt``, ``.json``, ``.zip``, ``.mid``)."""
+        path = Path(path)
+        suffix = path.suffix.lower()
+        if suffix in (".mid", ".midi"):
+            import midi_ui
+            dialog = midi_ui.MidiDialog(self, self._folder)
+            try:
+                dialog.load_path(path)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Open MIDI", str(exc))
+                return False
+            if dialog.exec() != midi_ui.MidiDialog.DialogCode.Accepted:
+                return False
+            result = dialog.result_data()
+            if result is None:
+                return False
+            self._apply_import_result(result)
+            return True
+        try:
+            songs = song_export.load_any(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Open song", str(exc))
+            return False
+        if suffix == ".zip" or len(songs) > 1:
+            try:
+                written = song_export.import_songs(songs, self._folder)
+            except OSError as exc:
+                QMessageBox.critical(self, "Import", f"Could not add the songs:\n{exc}")
+                return False
+            self._refresh_tree([p.stem for p in written])
+            self._set_diag(f"Imported {len(written)} song(s) into your library")
+            if written:
+                self._load_name(written[0].stem)
+            return True
+        song = songs[0]
+        if song.legacy and suffix == ".txt" and \
+                storage.song_path(self._folder, path.stem).exists():
+            self._load_name(path.stem)      # the same song, read from the library folder
+            return True
+        self._load_song_data(song, path.stem)
+        return True
+
+    def _import_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("From a file\u2026 (.txt, .json, .zip, .mid)", self._open_dialog)
+        menu.addAction("From the clipboard", self._import_clipboard)
+        menu.exec(QCursor.pos())
+        menu.deleteLater()
+
+    def _import_clipboard(self) -> bool:
+        text = QApplication.clipboard().text()
+        if not text.strip():
+            self._set_diag("The clipboard is empty.")
+            return False
+        song = song_export.song_from_sheet_text(text)
+        self._load_song_data(song, "Pasted sheet")
+        self._on_paste(True)                  # reads a site copy's spaces the way it was written
+        self._set_diag(f"Pasted {len(song.sheet)} characters - press Save to keep it")
+        return True
+
+    def _export_songs(self, names: list[str], kind: str = song_export.PACK) -> Path | None:
+        """Batch export from the Library (a pack, or one sheet .txt per song)."""
+        songs: list[storage.SongData] = []
+        for name in names:
+            try:
+                songs.append(storage.read_song(storage.song_path(self._folder, name)))
+            except OSError:
+                continue
+        if not songs:
+            self._set_diag("Select the songs to export first.")
+            return None
+        folder = self._export_dir_start()
+        if kind == song_export.PACK:
+            default = folder / f"song pack ({len(songs)}).autopiano.zip"
+            chosen, _filter = QFileDialog.getSaveFileName(
+                self, "Export song pack", str(default), song_export.FILTERS[song_export.PACK])
+            if not chosen:
+                return None
+            target = Path(chosen)
+            if target.exists() and QMessageBox.question(
+                    self, "Export", f"'{target.name}' already exists. Overwrite it?") \
+                    != QMessageBox.StandardButton.Yes:
+                return None
+            try:
+                written = song_export.export_pack(songs, target.parent, target.stem, overwrite=True)
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "Export", f"Could not export:\n{exc}")
+                return None
+        else:
+            directory = QFileDialog.getExistingDirectory(self, "Export sheet files", str(folder))
+            if not directory:
+                return None
+            written = self._export_sheets_to(Path(directory), songs)
+        self._remember_export_dir(written.parent)
+        self._set_diag(f"Exported {len(songs)} song(s) to {written.parent}")
+        return written
+
+    def _export_sheets_to(self, folder: Path, songs: list[storage.SongData]) -> Path:
+        """One ``.txt`` per song (never overwriting: a clash becomes ``Name (2)``)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        for song in songs:
+            stem = song_export.unique_name(folder, song_export.default_name(song))
+            song_export.export_song(song, song_export.SHEET, folder, name=f"{stem}.txt")
+        return folder
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt's own name
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        if any(Path(u.toLocalFile()).suffix.lower() in OPEN_SUFFIXES for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        for url in event.mimeData().urls()[:12]:
+            path = Path(url.toLocalFile())
+            if path.suffix.lower() in OPEN_SUFFIXES:
+                self._open_path(path)
+        event.acceptProposedAction()
+
+    # ------------------------------------------------------ welcome / help / data
+
+    def maybe_welcome(self, force: bool = False) -> None:
+        """Show the 3-step welcome on the first run (or when asked from About)."""
+        if self._safe_mode and not force:
+            return
+        if not force and not welcome_mod.should_show(self._prefs):
+            return
+        welcome_mod.show(self)
+
+    def open_data_folder(self) -> bool:
+        ok = paths.open_folder(self._folder)
+        self._set_diag(f"Opened {self._folder}" if ok else f"Could not open {self._folder}")
+        return ok
+
+    def start_demo(self) -> bool:
+        """Play the demo through the speakers: **Preview only**, never a key."""
+        names = storage.list_songs(self._folder)
+        if not names:
+            self._set_diag("No songs yet: import one, or drop a .txt onto the window.")
+            return False
+        if self._audio is None or self._switch is None:
+            self._set_diag("The demo needs the audio output; the rest of the app still works.")
+            return False
+        self._load_name(names[0])
+        if not self.preview_check.isChecked():
+            self.preview_check.setChecked(True)
+        if not self.preview_check.isChecked():
+            self._set_diag("Preview could not start, so no keys were sent.")
+            return False
+        self.play()
+        self._set_diag(f"Playing the demo '{names[0]}' through the speakers (no keys are sent)")
+        return True
+
+    def copy_diagnostics(self) -> str:
+        """Put the diagnostics (version, data folder, last crash ...) on the clipboard."""
+        text = safety.diagnostics()
+        QApplication.clipboard().setText(text)
+        self._set_diag("Diagnostics copied to the clipboard")
+        return text
+
+    def check_for_updates(self) -> bool:
+        """Open the Releases page (manual check only; the app never updates itself)."""
+        QDesktopServices.openUrl(QUrl(version.RELEASES_URL))
+        self._set_diag(f"Opened the Releases page for {version.REPO_SLUG} in your browser")
+        return True
+
+    def about_text(self) -> str:
+        reason = paths.fallback_reason()
+        return (f"{version.version_text()}\n\nData folder: {self._folder}\n"
+                + (f"{reason}\n" if reason else "")
+                + f"\nUpdates: {version.RELEASES_URL}\n"
+                "No telemetry, no network on startup. Check for updates only opens the "
+                "Releases page.")
+
+    def show_migration_notice(self, report: paths.MigrationReport | None = None,
+                              demos: int = 0) -> bool:
+        """Tell the user where an old install's songs went (never moves or deletes)."""
+        if report is None or not report.total:
+            return False
+        box = QMessageBox(self)
+        box.setWindowTitle("Your songs were copied")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(report.summary())
+        box.setInformativeText(f"They live in:\n{self._folder}\n\n"
+                               "Both copies of a clashing file were kept. Nothing was deleted.")
+        open_btn = box.addButton("Open songs folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            self.open_data_folder()
+        return True
+
+    def _check_admin_hint(self) -> bool:
+        """If the game is elevated and we are not, say so (never elevate automatically)."""
+        hint = focus_guard.elevated_hint(focus_guard.is_process_elevated(),
+                                         focus_guard.foreground_is_elevated())
+        if hint:
+            self._set_diag(hint)
+            return False
+        return True
+
+    def _load_selected(self) -> None:
+        name = self._selected_name()
+        if name:
+            self._load_name(name)
+
+    def _load_name(self, name: str) -> None:
+        path = storage.song_path(self._folder, name)
+        if not path.exists():
+            return
+        try:
+            song = storage.read_song(path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Load Selected", f"Could not read the file:\n{exc}")
+            return
+        self._loaded_filename = path.name
+        self._match_target = None                     # a new song is not the old match
+        self._loaded_category = song.category
+        self.category_combo.setEditText(cat.normalize_category(song.category))
+        self.editor.replace_text(song.sheet)
+        self._saved_flags[self.editor.toPlainText().strip()] = bool(song.space_is_separator)
+        self.song_name.setText(name)
+        self._apply_song_settings(song)
+        self.current_song.setText(name)
+        self._recalc_stats()
+        self._touch_recent(name)
+        self._set_diag(song.warnings[0] if song.warnings else
+                       f"Loaded {path.name} ({'legacy' if song.legacy else 'new'} format)")
+
+    def _apply_song_settings(self, song: storage.SongData) -> None:
+        """Restore tempo (never lose it) and, for new-format files, the saved extras."""
+        on = bool(song.space_is_separator)               # a file without the key was made with rests
+        self._silent(self.space_check, lambda: self.space_check.setChecked(on))
+        for ed in self.editors:
+            ed.set_space_is_separator(on)
+        if song.beat_div in (4, 8, 16):
+            self.div_combo.blockSignals(True)
+            self.div_combo.setCurrentText(str(song.beat_div))
+            self.div_combo.blockSignals(False)
+        if song.mode == "bpm" and song.bpm and song.beat_div:
+            self._block(self.bpm_spin, song.bpm)
+            self._set_mode("bpm")                    # delay is derived from bpm + division
+        else:
+            if song.delay_ms:
+                self._block(self.delay_spin, song.delay_ms)
+            self._set_mode("ms")
+        if song.speed is not None:
+            self.speed_slider.setValue(int(round(song.speed * 10)))
+        if song.transpose is not None:
+            self.trans_combo.setCurrentIndex(song.transpose + 3)
+        if song.humanize is not None:
+            self.human_spin.setValue(song.humanize)
+        if song.strum is not None:
+            self.strum_spin.setValue(song.strum)
+        self.apply_song_extras(song)
+
+    def _rename_song(self, name: str) -> None:
+        new, ok = QInputDialog.getText(self, "Rename song", f"New name for '{name}':", text=name)
+        if not ok:
+            return
+        stem = storage.sanitize_filename(new)
+        if not stem or stem == name:
+            if not stem:
+                QMessageBox.warning(self, "Rename song", "That name cannot be used as a file name.")
+            return
+        src, dst = storage.song_path(self._folder, name), storage.song_path(self._folder, stem)
+        if dst.exists() and dst.resolve() != src.resolve():
+            QMessageBox.warning(self, "Rename song", f"A song called '{stem}' already exists.")
+            return
+        try:
+            os.replace(src, dst)                     # the file's bytes are untouched, only its name changes
+        except OSError as exc:
+            QMessageBox.critical(self, "Rename song", f"Could not rename the file:\n{exc}")
+            return
+        history.rename_history(self._folder, name, stem)
+        self._lib_state.rename(name, stem)
+        self._lib_state.save()
+        self.queue_panel.rename_name(name, stem)
+        if self._loaded_filename == src.name:
+            self._loaded_filename = dst.name
+            if self.song_name.text() == name:
+                self.song_name.setText(stem)
+            self.current_song.setText(stem)
+        self._refresh_tree(stem)
+        self._set_diag(f"Renamed {src.name} to {dst.name}")
+
+    def _delete_selected(self) -> None:
+        self._delete_songs(self.library_panel.selected_names())
+
+    def _delete_songs(self, names: list[str]) -> None:
+        if not names:
+            return
+        if len(names) == 1:
+            text = f"Delete '{storage.song_path(self._folder, names[0]).name}' permanently?"
+        else:
+            text = (f"Delete {len(names)} songs permanently?\n\n" + "\n".join(names[:8])
+                    + ("\n..." if len(names) > 8 else ""))
+        if QMessageBox.question(self, "Delete File", text) != QMessageBox.StandardButton.Yes:
+            return
+        failed: list[str] = []
+        for name in names:
+            path = storage.song_path(self._folder, name)
+            try:
+                storage.delete_song(path)
+            except OSError as exc:
+                failed.append(f"{name}: {exc}")
+                continue
+            if self._loaded_filename == path.name:
+                self._loaded_filename = ""
+            self._lib_state.remove(name)
+            self.queue_panel.remove_name(name)
+        self._lib_state.save()
+        self._refresh_tree()
+        if failed:
+            QMessageBox.critical(self, "Delete File", "Could not delete:\n" + "\n".join(failed))
+        else:
+            self._set_diag(f"Deleted {len(names)} file(s)" if len(names) > 1 else f"Deleted {names[0]}.txt")
+
+    def _backup(self) -> None:
+        try:
+            count = storage.backup_library(self._folder)
+        except OSError as exc:
+            QMessageBox.critical(self, "Archive Library Backup", f"Backup failed:\n{exc}")
+            return
+        self._set_diag(f"Sync Complete: {count} files archived to {storage.BACKUP_DIR}/")
+
+    # ---- categories
+
+    def _category_choices(self) -> list[str]:
+        """Every category in use, plus ``General``, alphabetically."""
+        found = {info.category for info in self._library.all()} | {cat.DEFAULT_CATEGORY}
+        return sorted(found, key=str.casefold)
+
+    def _refresh_category_choices(self) -> None:
+        combo = self.category_combo
+        keep = combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(self._category_choices())
+        combo.setEditText(keep or cat.DEFAULT_CATEGORY)
+        combo.blockSignals(False)
+
+    def _current_category(self) -> str:
+        """The Category field, tidied and matched to an existing category's spelling."""
+        return cat.canonical_category(self.category_combo.currentText(), self._category_choices())
+
+    def _valid_category(self) -> str | None:
+        """The Category field if it can be saved; otherwise warn and return ``None``."""
+        name = self._current_category()
+        problem = cat.category_error(name)
+        if problem:
+            QMessageBox.warning(self, "Category", problem)
+            return None
+        return name
+
+    def _set_category_for(self, names: list[str]) -> None:
+        """Library: move the selected songs into a category (existing or new)."""
+        infos = [i for i in (self._library.get(n) for n in names) if i is not None]
+        if not infos:
+            return
+        choices = self._category_choices()
+        used = {i.category for i in infos}
+        start = next(iter(used)) if len(used) == 1 else cat.DEFAULT_CATEGORY
+        text, ok = ask_category(self, "Set category", f"Category for {len(infos)} song(s):", choices, start)
+        if not ok:
+            return
+        name = cat.canonical_category(text, choices)
+        problem = cat.category_error(name)
+        if problem:
+            QMessageBox.warning(self, "Set category", problem)
+            return
+        targets = [i.name for i in infos if i.category != name]
+        if not targets:
+            self._set_diag(f"Already in '{name}'.")
+            return
+        if self._confirm_category_change(len(targets), name):
+            self._apply_category(targets, name)
+
+    def _on_category_action(self, kind: str, category: str) -> None:
+        if kind == "rename":
+            self._rename_category(category)
+
+    def _rename_category(self, old: str) -> None:
+        """Library: rename a category for every song in it (or merge it into another category)."""
+        songs = [i.name for i in self._library.all() if i.category.casefold() == old.casefold()]
+        if not songs:
+            return
+        text, ok = QInputDialog.getText(self, "Rename category",
+                                        f"New name for '{old}'  ({len(songs)} song(s)):", text=old)
+        if not ok:
+            return
+        others = [c for c in self._category_choices() if c.casefold() != old.casefold()]
+        name = cat.canonical_category(text, others)
+        problem = cat.category_error(name)
+        if problem:
+            QMessageBox.warning(self, "Rename category", problem)
+            return
+        if name == old:
+            return
+        merging = any(c.casefold() == name.casefold() for c in others)
+        if self._confirm_category_change(len(songs), name, merging):
+            self._apply_category(songs, name)
+
+    def _confirm_category_change(self, count: int, name: str, merging: bool = False) -> bool:
+        extra = f"\n\nThe category '{name}' already exists; these songs will join it." if merging else ""
+        return QMessageBox.question(
+            self, "Change category",
+            f"Move {count} song file(s) to the category '{name}'?{extra}\n\n"
+            "Only the category line of each file changes. The previous version of each file is kept "
+            "in its version history.") == QMessageBox.StandardButton.Yes
+
+    def _apply_category(self, names: list[str], category: str) -> int:
+        """Rewrite just the category line of each song (old file saved to history first)."""
+        done, failed = 0, []
+        for name in names:
+            path = storage.song_path(self._folder, name)
+            try:
+                before = path.read_bytes()
+                if cat.edit_category_bytes(before, category) == before:
+                    continue
+                self._snapshot_history(path)
+                if cat.edit_category(path, category):
+                    done += 1
+            except (OSError, ValueError) as exc:
+                failed.append(f"{name}: {exc}")
+        loaded = self._loaded_filename[:-4] if self._loaded_filename else ""
+        if loaded in names and not any(f.startswith(loaded + ":") for f in failed):
+            self._loaded_category = category
+            self.category_combo.setEditText(category)
+        self._refresh_tree(names)
+        if failed:
+            QMessageBox.warning(self, "Change category", "Could not change:\n" + "\n".join(failed[:8]))
+        self._set_diag(f"Moved {done} song(s) to '{category}'" if done else "No category was changed")
+        return done
+
+    # ---- queue and setlists
+
+    def _queue_add(self) -> None:
+        names = self.library_panel.selected_names()
+        if names:
+            self.queue_panel.add(names)
+            self._set_diag("Setlist Linked")
+
+    def _queue_clear(self) -> None:
+        self.queue_panel.clear()
+        self._set_diag("Idle")
+
+    def _refresh_setlists(self, select: str = "") -> None:
+        self.queue_panel.set_setlists(lib.list_setlists(self._folder), select)
+
+    def _setlist_save(self) -> None:
+        names = self._queue
+        if not names:
+            self._set_diag("The queue is empty - nothing to save.")
+            return
+        name, ok = QInputDialog.getText(self, "Save setlist", "Setlist name:")
+        clean = storage.sanitize_filename(name) if ok else ""
+        if not ok:
+            return
+        if not clean:
+            QMessageBox.warning(self, "Save setlist", "That name cannot be used as a file name.")
+            return
+        if clean in lib.list_setlists(self._folder):
+            if QMessageBox.question(self, "Save setlist", f"A setlist called '{clean}' exists. Replace it?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            lib.save_setlist(self._folder, clean, names)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save setlist", f"Could not save the setlist:\n{exc}")
+            return
+        self._refresh_setlists(clean)
+        self._set_diag(f"Saved setlist '{clean}' ({len(names)} songs)")
+
+    def _setlist_load(self, name: str) -> None:
+        try:
+            songs = lib.load_setlist(self._folder, name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Load setlist", str(exc))
+            return
+        have = set(self._library.names())
+        present = [s for s in songs if s in have]
+        self.queue_panel.set_names(present)
+        missing = len(songs) - len(present)
+        self._set_diag(f"Loaded setlist '{name}' ({len(present)} songs"
+                       + (f", {missing} missing song(s) skipped)" if missing else ")"))
+
+    def _setlist_delete(self, name: str) -> None:
+        if QMessageBox.question(self, "Delete setlist", f"Delete the setlist '{name}'?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        lib.delete_setlist(self._folder, name)
+        self._refresh_setlists()
+
+    # ---- version history
+
+    def _show_history(self, name: str | None) -> None:
+        if name is None:
+            name = self._loaded_filename[:-4] if self._loaded_filename else ""
+            if not name:
+                self._set_diag("Load or save a song first to see its history.")
+                return
+        dlg = HistoryDialog(self._folder, name, self)
+        dlg.restored.connect(lambda song, n=name: self._restore_version(song, n))
+        dlg.exec()
+
+    def _restore_version(self, song: storage.SongData, name: str) -> None:
+        """Put an old version into the editor; nothing is written until Update current."""
+        self._loaded_filename = storage.song_path(self._folder, name).name
+        self._loaded_category = song.category
+        self.category_combo.setEditText(cat.normalize_category(song.category))
+        self.editor.replace_text(song.sheet)
+        self._saved_flags[self.editor.toPlainText().strip()] = bool(song.space_is_separator)
+        self.song_name.setText(name)
+        self.current_song.setText(name)
+        self._apply_song_settings(song)
+        self._recalc_stats()
+        self._set_diag(f"Restored an earlier version of '{name}' into the editor. "
+                       "Press Update current to keep it.")
+
+    # ------------------------------------------------------------- editor tools
+
+    def _wire_editor_tools(self) -> None:
+        self.quantize_btn.clicked.connect(self._quantize)
+        self.format_btn.clicked.connect(self._format_steps)
+        self.find_btn.clicked.connect(self._open_find)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._open_find)
+        bar = self.find_bar
+        bar.changed.connect(self._on_find_changed)
+        bar.findNext.connect(lambda: self._find_step(True))
+        bar.findPrev.connect(lambda: self._find_step(False))
+        bar.replaceOne.connect(self._replace_one)
+        bar.replaceAll.connect(self._replace_all)
+        bar.closed.connect(lambda: self.editor.setFocus())
+        for btn, semis in self.transpose_btns:
+            btn.clicked.connect(lambda _c=False, n=semis: self._transpose(n))
+        self.play_cursor_btn.clicked.connect(lambda: self._play_from("cursor"))
+        self.play_sel_btn.clicked.connect(lambda: self._play_from("selection"))
+        self.loop_sel_btn.clicked.connect(lambda: self._play_from("loop"))
+        self.dash_check.toggled.connect(self._on_dash_toggled)
+        self._silent(self.space_check, lambda: self.space_check.setChecked(self._prefs.notation_spaces))
+        self.space_check.toggled.connect(self._on_space_toggled)
+        for ed in self.editors:
+            ed.textChanged.connect(self._on_editor_text)
+            ed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            ed.customContextMenuRequested.connect(
+                lambda pos, widget=ed: self._editor_menu(widget, pos))
+
+    def _editor_menu(self, ed, pos) -> None:
+        """Right-click menu: the normal edit actions plus Save / Export / Copy."""
+        menu = ed.createStandardContextMenu(pos)
+        menu.addSeparator()
+        menu.addAction("New song", self._new_song)
+        menu.addAction("Open\u2026", self._open_dialog)
+        menu.addAction("Import\u2026", self._import_menu)
+        menu.addSeparator()
+        menu.addAction("Save", self._save)
+        menu.addAction("Save a copy\u2026", self._save_copy)
+        menu.addAction("Export\u2026", self._export_menu)
+        menu.addAction("Copy sheet text", lambda: self._copy("sheet"))
+        menu.addAction("Copy V1 text", lambda: self._copy("v1"))
+        menu.exec(ed.mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _on_dash_toggled(self, on: bool) -> None:
+        for ed in self.editors:
+            ed.set_dash_is_rest(on)
+
+    def _on_space_toggled(self, on: bool) -> None:
+        self._prefs.notation_spaces = on                  # remembered across restarts
+        for ed in self.editors:
+            ed.set_space_is_separator(on)
+
+    def _quantize(self) -> None:
+        ed = self.editor
+        old = ed.toPlainText()
+        ed.replace_text(quantize_sheet(old))
+        self._remap_marks(old)
+        self._recalc_stats()
+
+    def _format_steps(self) -> None:
+        n, ok = QInputDialog.getInt(self, "Format sheet", "Steps per line:", self._prefs.format_steps, 1, 64)
+        if not ok:
+            return
+        self._prefs.format_steps = n
+        old = self.editor.toPlainText()
+        self.editor.format_steps(n)
+        self._remap_marks(old)
+        self._recalc_stats()
+        self._set_diag(f"Reflowed to {n} steps per line (only line breaks changed, timing is identical)")
+
+    def _transpose(self, semitones: int) -> None:
+        ed = self.editor
+        a, b = ed.selection_range()
+        scope = "selection" if a != b else "whole sheet"
+        old = ed.toPlainText()
+        changed, wrapped = ed.transpose(semitones)
+        self._remap_marks(old)
+        if not changed:
+            self._set_diag("Nothing to transpose.")
+            return
+        msg = f"Transposed the {scope} by {semitones:+d} semitone(s)"
+        if wrapped:
+            msg += f" - {wrapped} note(s) left the 61-key range and moved by an octave"
+        self._set_diag(msg)
+        self._recalc_stats()
+
+    # ---- find / replace
+
+    def _open_find(self) -> None:
+        self.show_page(0)
+        self.find_bar.open_bar(self.editor.selected_text())
+
+    def _on_find_changed(self, term: str, case: bool) -> None:
+        count = 0
+        for ed in self.editors:
+            n = ed.set_find_term(term if ed is self.editor else "", case)
+            if ed is self.editor:
+                count = n
+        self.find_bar.set_count(count)
+
+    def _refresh_find(self) -> None:
+        bar = self.find_bar
+        term = bar.find_edit.text() if not bar.isHidden() else ""
+        self._on_find_changed(term, bar.case_btn.isChecked())
+
+    def _on_editor_text(self) -> None:
+        if not self.find_bar.isHidden():
+            self._refresh_find()
+
+    def _find_step(self, forward: bool) -> None:
+        if not self.editor.find_step(forward):
+            self.find_bar.set_count(0)
+
+    def _replace_one(self, replacement: str) -> None:
+        old = self.editor.toPlainText()
+        self.editor.replace_current(replacement)
+        self._remap_marks(old)
+        self._refresh_find()
+
+    def _replace_all(self, replacement: str) -> None:
+        old = self.editor.toPlainText()
+        n = self.editor.replace_all_matches(replacement)
+        if n:
+            self._remap_marks(old)
+        self._refresh_find()
+        self._set_diag(f"Replaced {n} occurrence(s)" if n else "Nothing to replace")
+
+    # ---- play from the editor (cursor / selection / A-B loop)
+
+    def _play_from(self, mode: str) -> None:
+        """Play from the cursor, play the selection, or loop the selection until Stop."""
+        if self._engine.state != STOPPED or self.count_in_pending():
+            return
+        if is_placeholder(self.editor.toPlainText()):
+            self._set_diag("Canceled Run. Active Sheet Block Empty.")
+            return
+        a, b = self.editor.selection_range()
+        if mode != "cursor" and a == b:
+            self._set_diag("Select the part of the sheet you want to play first.")
+            return
+        if self.start_count_in(lambda: self._play_from_now(mode)):
+            return
+        self._play_from_now(mode)
+
+    def _play_from_now(self, mode: str) -> None:
+        """Start the chosen part (the wrapper ran the count-in)."""
+        ed = self.editor
+        text = ed.toPlainText()
+        if is_placeholder(text):
+            self._set_diag("Canceled Run. Active Sheet Block Empty.")
+            return
+        a, b = ed.selection_range()
+        if mode == "cursor":
+            start, part, suffix, repeat = ed.textCursor().position(), text[ed.textCursor().position():], \
+                " (from cursor)", False
+        else:
+            if a == b:
+                self._set_diag("Select the part of the sheet you want to play first.")
+                return
+            start, part, repeat = a, text[a:b], mode == "loop"
+            suffix = " (loop)" if repeat else " (selection)"
+        st = self.slice_settings(start, start + len(part))   # tempo marks come along, relative
+        if not part.strip() or not build_plan(
+                parse_sheet(part, st.dash_is_rest, st.space_is_separator), st).steps:
+            self._set_diag("Nothing to play in that part of the sheet.")
+            return
+        title = (self.song_name.text().strip() or "Untitled") + suffix
+        self._play_editor, self._play_offset = ed, start
+        self._play_mode = mode
+        self._engine.start([Job(title, part, st, from_editor=True)], repeat)
+
+    # ------------------------------------------------------------- navigation
+
+    def _on_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        if index == 1:
+            self.library_panel.rebuild()
+        self.page_title.setText(PAGES[index][0])
+
+    def show_page(self, index: int) -> None:
+        """Switch the sidebar and the page stack to page ``index``."""
+        self.sidebar.set_current(index)
+
+    # ------------------------------------------------------------- theme
+
+    @property
+    def theme(self) -> Theme:
+        return self._registry.themes[self._theme_index % len(self._registry)]
+
+    def cycle_theme(self) -> None:
+        """F9: next theme (built-in themes first, then your custom ones)."""
+        self._theme_index = self._registry.next_index(self._theme_index)
+        self._apply_theme()
+
+    def _on_theme_clicked(self, name: str) -> None:
+        self._theme_index = self._registry.index_of(name)
+        self._apply_theme()
+
+    def _on_corner(self, value: int) -> None:
+        self._radius = value
+        self.corner_value.setText(str(value))
+        self._prefs.radius = value
+        self._apply_theme(animate=False)
+
+    def _apply_theme(self, animate: bool = True, override: Theme | None = None) -> None:
+        """Apply the current theme (or a live-preview ``override``) to the app and the HUD."""
+        th = override or self.theme
+
+        def apply() -> None:
+            manager.configure(th, radius=self._radius)
+            pal = manager.palette
+            for ed in self.editors:
+                ed.set_colors(pal.accent, pal.on_accent)
+            self._hud.set_theme(th, self._radius)
+
+        if animate and self.isVisible():
+            crossfade(self.centralWidget(), apply)
+        else:
+            apply()
+        if override is None:
+            self._prefs.theme = th.name
+            self.theme_grid.set_current(th.name)
+            custom = self._registry.is_custom(th.name)
+            self.theme_delete_btn.setEnabled(custom)
+            self.theme_hint.setText(f"{th.name}" + (" (custom theme)" if custom else "")
+                                    + " \u00b7 F9 cycles through every theme.")
+
+    def _refresh_theme_grid(self) -> None:
+        self.theme_grid.set_themes(list(self._registry.themes), self.theme.name)
+
+    # ---- theme editor, import / export
+
+    def _open_editor(self, theme: Theme) -> None:
+        if self._editor_dialog is not None:
+            self._editor_dialog.close()
+        original = self._theme_index
+        dlg = ThemeEditor(theme, self, self._folder)
+        dlg.previewed.connect(lambda t: self._apply_theme(animate=False, override=t))
+        dlg.saved.connect(self._save_custom_theme)
+        dlg.cancelled.connect(lambda: self._revert_theme(original))
+        dlg.finished.connect(lambda _r: setattr(self, "_editor_dialog", None))
+        self._editor_dialog = dlg
+        dlg.show()
+
+    def _revert_theme(self, index: int) -> None:
+        self._theme_index = index
+        self._apply_theme(animate=False)
+
+    def _new_theme(self) -> None:
+        base = replace(self.theme, name=self._registry.unique_name(self.theme.name + " copy"), builtin=False)
+        self._open_editor(base)
+
+    def _edit_theme(self) -> None:
+        th = self.theme
+        if self._registry.is_custom(th.name):
+            self._open_editor(th)
+        else:                                          # built-in skins stay exactly as shipped
+            self._open_editor(replace(th, name=self._registry.unique_name(th.name + " custom"), builtin=False))
+
+    def _save_custom_theme(self, theme: Theme) -> None:
+        stored = self._registry.add_custom(theme)
+        try:
+            save_custom_theme(self._folder, stored)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save theme", f"Could not save the theme file:\n{exc}")
+        self._theme_index = self._registry.index_of(stored.name)
+        self._refresh_theme_grid()
+        self._apply_theme(animate=False)
+        self._set_diag(f"Saved theme '{stored.name}' to {self._folder.name}/Custom_Themes")
+
+    def _import_theme(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import theme", str(self._folder), "Theme files (*.json)")
+        if not path:
+            return
+        try:
+            theme = import_json(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import theme", str(exc))
+            return
+        self._save_custom_theme(replace(theme, name=self._registry.unique_name(theme.name)))
+
+    def _export_theme(self) -> None:
+        th = self.theme
+        path, _ = QFileDialog.getSaveFileName(self, "Export theme", str(self._folder / f"{th.name}.json"),
+                                              "Theme files (*.json)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(export_json(th), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Export theme", f"Could not write the file:\n{exc}")
+            return
+        self._set_diag(f"Exported theme '{th.name}'")
+
+    def _delete_theme(self) -> None:
+        th = self.theme
+        if not self._registry.is_custom(th.name):
+            return
+        if QMessageBox.question(self, "Delete theme", f"Delete the custom theme '{th.name}'?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self._registry.remove_custom(th.name)
+        delete_custom_theme(self._folder, th.name)
+        self._theme_index = 0
+        self._refresh_theme_grid()
+        self._apply_theme(animate=False)
+
+    # ------------------------------------------------------------- scale
+
+    def _effective_scale(self) -> float:
+        if self._scale_pref == "auto":
+            screen = QApplication.primaryScreen()
+            return auto_scale(screen.size().height()) if screen is not None else 1.0
+        return float(self._scale_pref)
+
+    def _on_scale_choice(self, index: int) -> None:
+        self._scale_pref = pages.scale_choice_value(index)
+        self._prefs.scale = self._scale_pref
+        self.apply_scale(self._effective_scale())
+
+    def apply_scale(self, scale: float) -> None:
+        """Change the UI scale live (fonts, spacing, icons and window minimum)."""
+        old = manager.metrics.scale
+        manager.configure(scale=scale)
+        if self._layout_mode != "mini" and abs(scale - old) > 1e-6:
+            ratio = scale / old
+            self._apply_window_size(size=(round(self.width() * ratio), round(self.height() * ratio)))
+        self.stack.currentWidget().updateGeometry()
+
+    def _on_motion_toggled(self, on: bool) -> None:
+        manager.configure(animations=on, apply=False)
+        self._prefs.animations = on
+
+    # ------------------------------------------------------------- layout modes
+
+    def _screen_avail(self) -> tuple[int, int]:
+        screen = self.screen() or QApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        return geo.width(), geo.height()
+
+    def _apply_window_size(self, size: tuple[int, int] | None = None, restore_pos: bool = False) -> None:
+        mode = self._layout_mode
+        avail = self._screen_avail()
+        scale = manager.metrics.scale
+        self.setMinimumSize(*fit_size(mode, scale, avail, (0, 0)))
+        saved = size or self._prefs.window_size(mode)
+        self.resize(*fit_size(mode, scale, avail, saved))
+        pos = self._prefs.window_pos() if restore_pos else None
+        if pos is not None:
+            point = QPoint(*pos)
+            if any(s.availableGeometry().contains(point + QPoint(60, 30)) for s in QApplication.screens()):
+                self.move(point)
+
+    def set_layout_mode(self, mode: str) -> None:
+        """Switch between Full Studio, Compact and the Mini Player."""
+        self._apply_layout_mode(valid_mode(mode))
+
+    def _apply_layout_mode(self, mode: str, initial: bool = False) -> None:
+        if not initial and mode == self._layout_mode:
+            return
+        if not initial and self._layout_mode != "mini" and self.isVisible():
+            self._save_window_geometry()
+        self._layout_mode = mode
+        self._prefs.layout_mode = mode
+        self.layout_seg.set_current_silent(MODE_KEYS.index(mode))
+        spec = MODES[mode]
+        if mode == "mini":
+            if not initial:
+                self.hide()
+                self.mini.place(self._prefs.mini_pos())
+                self.mini.show()
+            return
+        self._last_main = mode
+        self._prefs.last_main_mode = mode
+        if not initial:
+            self.mini.hide()
+        manager.configure(density=spec.density)
+        self._apply_library_side()
+        self.sidebar.set_expanded(spec.sidebar_expanded, animate=not initial)
+        self.chip_box.setVisible(spec.show_chips)
+        self.tune_btn.setVisible(not spec.drawer_pinned)
+        self._silent(self.tune_btn, lambda: self.tune_btn.setChecked(False))
+        self.drawer.set_open(spec.drawer_pinned, animate=not initial)
+        self._apply_window_size(restore_pos=initial)
+        if not initial:
+            self.show()
+            self.raise_()
+
+    def show_initial(self) -> None:
+        """Show what the remembered layout mode asks for (main window, or just the Mini Player)."""
+        if self._layout_mode == "mini":
+            self.mini.place(self._prefs.mini_pos())
+            self.mini.show()
+        else:
+            self.show()
+
+    def leave_mini(self) -> None:
+        """Mini Player -> back to the last windowed mode."""
+        self.set_layout_mode(self._prefs.last_main_mode)
+
+    def mini_snapshot(self) -> tuple[str, str, float, float, float]:
+        """(state, title, progress 0..1, elapsed s, remaining s) for the Mini Player."""
+        state = self._engine.state
+        if state == STOPPED or self._clock.step is None:
+            title = self.current_song.text() if self.current_song.text() != "No File Loaded" \
+                else (self.song_name.text().strip() or "No song loaded")
+            return STOPPED, title, 0.0, 0.0, 0.0
+        title = self._play_info.title if self._play_info else self.current_song.text()
+        return (state, title, round(self._clock.progress(), 3), round(self._clock.elapsed(), 1),
+                round(self._clock.remaining(), 1))
+
+    def _apply_library_side(self) -> None:
+        """Queue column of the Library page: slimmer in Compact so the song table keeps its room."""
+        side = getattr(self, "library_side", None)
+        if side is not None:
+            side.setFixedWidth(manager.metrics.px(260 if self._layout_mode == "compact" else 340))
+
+    def _on_drawer(self, is_open: bool) -> None:
+        self._silent(self.tune_btn, lambda: self.tune_btn.setChecked(is_open))
+        tight = is_open and not MODES[self._layout_mode].drawer_pinned
+        for btn, hint in ((self.play_btn, "F4"), (self.pause_btn, "F3"), (self.stop_btn, "F5")):
+            btn.set_hint("" if tight else hint)      # key caps would not fit next to the open panel
+        if tight and self.isVisible():
+            need = round(MODES["compact"].min_size[0] * 1.3 * manager.metrics.scale)
+            if self.width() < need:                  # make room instead of squeezing the sheet
+                self.resize(min(need, self._screen_avail()[0]), self.height())
+
+    def _save_window_geometry(self) -> None:
+        if self._layout_mode == "mini" or not self.isVisible():
+            return
+        geo = self.normalGeometry() if self.isMaximized() else self.geometry()
+        self._prefs.set_window_size(self._layout_mode, geo.width(), geo.height())
+        self._prefs.set_window_pos(geo.x(), geo.y())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.isVisible():
+            self._size_timer.start()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        if self.isVisible():
+            self._size_timer.start()
+
+    # ------------------------------------------------------------- HUD + window toggles
+
+    def _sync_appearance_controls(self) -> None:
+        self.scale_combo.blockSignals(True)
+        self.scale_combo.setCurrentIndex(pages.scale_choice_index(self._scale_pref))
+        self.scale_combo.blockSignals(False)
+        self._silent(self.motion_check, lambda: self.motion_check.setChecked(manager.animations))
+        self._silent(self.corner_slider, lambda: self.corner_slider.setValue(self._radius))
+        self.corner_value.setText(str(self._radius))
+        self._sync_hud_controls()
+
+    def _sync_hud_controls(self) -> None:
+        self.hud_variant_seg.set_current_silent(VARIANTS.index(self._hud.variant))
+        preset = self._hud.size_preset()
+        if preset in SIZE_PRESETS:
+            self.hud_size_seg.set_current_silent(SIZE_PRESETS.index(preset))
+            self.hud_size_note.setText("")
+        else:
+            self.hud_size_note.setText(f"Custom size: {self._hud.width()} x {self._hud.height()} px")
+        self.hud_size_note.setVisible(bool(self.hud_size_note.text()))
+
+    def _on_hud_geometry(self) -> None:
+        self._hud.save_geometry(self._settings)
+        self._sync_hud_controls()
+
+    def _on_hud_variant(self, index: int) -> None:
+        variant = valid_variant(VARIANTS[index])
+        kw, kh = self._hud._size_keys(variant)
+        size = None
+        if self._settings.contains(kw) and self._settings.contains(kh):
+            try:
+                size = (int(self._settings.value(kw)), int(self._settings.value(kh)))
+            except (TypeError, ValueError):
+                size = None
+        self._hud.set_variant(variant, size)
+        self._hud.save_geometry(self._settings)
+        self._sync_hud_controls()
+
+    def _on_hud_size(self, index: int) -> None:
+        self._hud.set_size_preset(SIZE_PRESETS[index])
+        self._hud.save_geometry(self._settings)
+        self._sync_hud_controls()
+
+    def _toggle_top(self, on: bool) -> None:
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
+        self.show()
+
+    def _toggle_hud(self, on: bool) -> None:
+        self._hud.setVisible(on)
+        self._silent(self.hud_btn, lambda: self.hud_btn.setChecked(on))
+        self._silent(self.hud_nav, lambda: self.hud_nav.setChecked(on))
+
+    def _toggle_hud_edit(self, on: bool) -> None:
+        self._hud.set_edit_mode(on)
+
+    # ------------------------------------------------------------- shutdown
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._engine.stop()
+        safety.release_all("window close")
+        self._engine.join(1.0)
+        self._save_window_geometry()
+        if self._editor_dialog is not None:
+            self._editor_dialog.close()
+        self.mini.hide()
+        self._hud.save_geometry(self._settings)
+        self._lib_state.save()
+        self._hud.close()
+        self._settings.sync()
+        storage.clear_recovery(self._folder)         # clean exit: nothing to recover
+        super().closeEvent(event)
+        QApplication.quit()

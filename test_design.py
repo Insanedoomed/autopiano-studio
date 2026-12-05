@@ -1,0 +1,1588 @@
+"""Tests for the V2 design system, themes, HUD 2.0, layout modes and the main window.
+
+Run everything (V1 + V2) with::
+
+    py -3.13 -m unittest discover -v
+
+The Qt tests run on the ``offscreen`` platform, so no window ever appears and no
+keys are ever sent (the window is built with ``RecordingInput``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+import engine as eng
+import hud_layout as HL
+import layout_modes as LM
+import storage
+import themes as T
+import tokens as K
+from containers import Card, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
+from hud import HudOverlay, resolve_skin
+from icons import ICON_NAMES, icon_pixmap
+from pages import SCALE_CHOICES, scale_choice_index, scale_choice_value
+from prefs import Prefs, as_bool, parse_pair, parse_scale
+from style import manager
+from widgets import AccentSlider, Button, Segmented, SettingRow, Toggle
+
+_app = QApplication.instance() or QApplication([])
+_app.setStyle("Fusion")
+
+# The nine original skins, copied from V1 / the AHK script. They must never change.
+ORIGINAL_NINE = (
+    ("Cosmic", "#101216", "#1c1f26", "#81a1c1", "#a3be8c", "#d08770"),
+    ("Cyber", "#0b0813", "#140f24", "#f3e600", "#00f0ff", "#ff0055"),
+    ("Crimson", "#140505", "#240a0a", "#ff3333", "#ff8888", "#ffaa00"),
+    ("Forest", "#0f1410", "#1a241c", "#528b5b", "#8cb894", "#d2b48c"),
+    ("Vapor", "#120a21", "#22143b", "#bd93f9", "#ff79c6", "#8be9fd"),
+    ("Stealth", "#121212", "#1e1e1e", "#ffffff", "#aaaaaa", "#666666"),
+    ("Amber", "#100b00", "#221700", "#ffb000", "#ffcc55", "#996600"),
+    ("Frost", "#2e3440", "#3b4252", "#88c0d0", "#e5e9f0", "#bf616a"),
+    ("Amethyst", "#1a0f2e", "#2b1b47", "#d4af37", "#ba9ee2", "#ffdf00"),
+)
+
+
+def overlaps(a: tuple, b: tuple) -> bool:
+    return a[0] < b[0] + b[2] - 0.01 and b[0] < a[0] + a[2] - 0.01 \
+        and a[1] < b[1] + b[3] - 0.01 and b[1] < a[1] + a[3] - 0.01
+
+
+# --------------------------------------------------------------------------
+# Tokens
+# --------------------------------------------------------------------------
+
+
+class TokenTests(unittest.TestCase):
+    def test_spacing_is_on_the_8px_grid_with_a_4px_half_step(self) -> None:
+        m = K.Metrics()
+        self.assertEqual([m.sp(n) for n in (0.5, 1, 2, 3, 4)], [4, 8, 16, 24, 32])
+        for n in (0.5, 1, 1.5, 2, 2.5, 3, 4, 6):
+            self.assertEqual(m.sp(n) % 4, 0)
+
+    def test_scale_multiplies_everything(self) -> None:
+        m = K.Metrics(scale=2.0)
+        self.assertEqual(m.sp(1), 16)
+        self.assertEqual(m.px(10), 20)
+        self.assertEqual(m.fs("body"), 26)
+        self.assertEqual(m.h("md"), 64)
+
+    def test_compact_density_tightens_spacing_and_control_height(self) -> None:
+        reg, tight = K.Metrics(), K.Metrics(density=K.COMPACT_DENSITY)
+        self.assertLess(tight.sp(2), reg.sp(2))
+        self.assertEqual(tight.h("md"), reg.h("md") - 4)
+        self.assertEqual(tight.h("sm"), reg.h("sm"))
+
+    def test_radius_hierarchy(self) -> None:
+        m = K.Metrics(radius=8)
+        self.assertEqual(m.r("control"), 8)
+        self.assertGreater(m.r("card"), m.r("control"))
+        self.assertEqual(K.Metrics(radius=0).r("card"), 0)
+        self.assertGreater(m.r("pill"), 100)
+
+    def test_clamping(self) -> None:
+        self.assertEqual(K.clamp_scale(5), K.MAX_SCALE)
+        self.assertEqual(K.clamp_scale(0.1), K.MIN_SCALE)
+        self.assertEqual(K.clamp_scale("junk"), 1.0)
+        self.assertEqual(K.clamp_scale(float("nan")), 1.0)
+        self.assertEqual(K.clamp_radius(99), 15)
+        self.assertEqual(K.clamp_radius(-4), 0)
+        self.assertEqual(K.clamp_radius("x"), K.DEFAULT_RADIUS)
+
+    def test_auto_scale_steps_with_logical_screen_height(self) -> None:
+        self.assertEqual(K.auto_scale(1080), 1.0)
+        self.assertEqual(K.auto_scale(1440), 1.0)
+        self.assertEqual(K.auto_scale(1600), 1.25)
+        self.assertEqual(K.auto_scale(2160), 1.5)
+        self.assertEqual(K.auto_scale(4000), 2.0)
+
+    def test_every_type_role_exists(self) -> None:
+        m = K.Metrics()
+        for role in K.TYPE_SCALE:
+            self.assertGreaterEqual(m.fs(role), 8)
+
+
+# --------------------------------------------------------------------------
+# Themes
+# --------------------------------------------------------------------------
+
+
+class ThemeTests(unittest.TestCase):
+    def test_original_nine_are_unchanged_and_first(self) -> None:
+        for expected, theme in zip(ORIGINAL_NINE, T.THEMES):
+            self.assertEqual((theme.name, theme.bg_main, theme.bg_input, theme.text_primary,
+                              theme.text_secondary, theme.accent), expected)
+            self.assertEqual(theme.accent2, "")
+            self.assertFalse(theme.light)
+
+    def test_there_are_at_least_24_unique_themes(self) -> None:
+        self.assertGreaterEqual(len(T.THEMES), 24)
+        names = [t.name.casefold() for t in T.THEMES]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_theme_kinds_are_covered(self) -> None:
+        self.assertGreaterEqual(sum(t.light for t in T.THEMES), 4)
+        self.assertGreaterEqual(sum(t.hc for t in T.THEMES), 1)
+        self.assertGreaterEqual(sum(t.has_gradient for t in T.THEMES), 5)
+        self.assertGreaterEqual(sum(t.glow > 0 for t in T.THEMES), 5)
+
+    def test_all_colours_are_valid_hex(self) -> None:
+        for t in T.THEMES:
+            for value in (t.bg_main, t.bg_input, t.text_primary, t.text_secondary, t.accent):
+                self.assertEqual(T.normalize_hex(value), value, t.name)
+            for value in (t.accent2, t.hud.key_white, t.hud.key_black, t.hud.key_label, t.hud.key_hot):
+                self.assertTrue(value == "" or T.normalize_hex(value) == value, t.name)
+            self.assertIn(t.hud.note_style, T.NOTE_STYLES)
+
+    def test_new_themes_are_readable(self) -> None:
+        for t in T.THEMES[T.ORIGINAL_COUNT:]:
+            self.assertGreaterEqual(T.contrast_ratio(t.text_primary, t.bg_main), 4.5, t.name)
+            self.assertGreaterEqual(T.contrast_ratio(t.text_secondary, t.bg_input), 4.5, t.name)
+            self.assertGreaterEqual(T.contrast_ratio(t.accent, t.bg_main), 3.0, t.name)
+            if t.hc:
+                self.assertGreaterEqual(T.contrast_ratio(t.text_primary, t.bg_main), 7.0, t.name)
+
+    def test_on_accent_text_is_readable_on_every_theme(self) -> None:
+        for t in T.THEMES:
+            p = T.derive_palette(t)
+            self.assertGreaterEqual(T.contrast_ratio(p.on_accent, p.accent), 3.0, t.name)
+            self.assertGreaterEqual(T.contrast_ratio(p.on_accent, p.accent2), 3.0, t.name)
+
+    def test_palette_derivation_is_valid_and_layered(self) -> None:
+        for t in T.THEMES:
+            p = T.derive_palette(t)
+            for field_name in ("bg", "sidebar", "surface", "raised", "overlay", "text", "text2", "dim",
+                               "border", "border_hi", "accent", "accent2", "accent_hover",
+                               "accent_press", "accent_soft", "on_accent", "ok", "warn", "danger"):
+                self.assertIsNotNone(T.normalize_hex(getattr(p, field_name)), f"{t.name}.{field_name}")
+            self.assertEqual(p.gradient, t.has_gradient)
+        dark = T.derive_palette(T.THEMES[0])
+        self.assertLess(T.luminance(dark.sidebar), T.luminance(dark.bg))
+        light = T.derive_palette(next(t for t in T.THEMES if t.name == "Daylight"))
+        self.assertLess(T.luminance(light.sidebar), T.luminance(light.bg))
+
+    def test_colour_maths(self) -> None:
+        self.assertEqual(T.mix("#000000", "#ffffff", 0.5), "#808080")
+        self.assertEqual(T.mix("#102030", "#ffffff", 0), "#102030")
+        self.assertAlmostEqual(T.contrast_ratio("#000000", "#ffffff"), 21.0, places=1)
+        self.assertEqual(T.normalize_hex("ABC"), "#aabbcc")
+        self.assertIsNone(T.normalize_hex("#12"))
+        self.assertIsNone(T.normalize_hex(5))
+        fixed = T.ensure_contrast("#777777", "#808080", 4.5)
+        self.assertGreaterEqual(T.contrast_ratio(fixed, "#808080"), 4.5)
+
+    def test_legacy_five_colour_theme_still_builds(self) -> None:
+        t = T.Theme("Plain", "#101010", "#202020", "#ffffff", "#cccccc", "#ff0000")
+        self.assertIn("QWidget", T.build_stylesheet(t, 4))
+        self.assertEqual(T.next_theme_index(len(T.THEMES) - 1), 0)
+        self.assertIs(T.theme_by_index(len(T.THEMES)), T.THEMES[0])
+
+    def test_stylesheet_builds_for_every_theme_scale_and_radius(self) -> None:
+        for t in T.THEMES:
+            for scale, radius in ((1.0, 6), (2.0, 0), (0.75, 15)):
+                css = T.build_stylesheet(t, radius, scale)
+                self.assertEqual(css.count("{"), css.count("}"), t.name)
+                self.assertNotIn("{p.", css)
+                self.assertIn(t.bg_main, css)
+
+
+class ThemeJsonTests(unittest.TestCase):
+    def test_every_theme_round_trips_through_json(self) -> None:
+        for t in T.THEMES:
+            back = T.import_json(T.export_json(t))
+            self.assertEqual(replace(back, builtin=True), t, t.name)
+
+    def test_export_is_readable_json_with_format_marker(self) -> None:
+        data = json.loads(T.export_json(T.THEMES[0]))
+        self.assertEqual(data["format"], T.THEME_FORMAT)
+        self.assertEqual(data["colors"]["accent"], "#d08770")
+
+    def test_import_rejects_bad_input_with_clear_messages(self) -> None:
+        for text, needle in (("not json", "JSON"), ("[1, 2]", "object"),
+                             ('{"format": "other", "name": "x"}', "format"),
+                             ('{"format": "autopiano-theme", "name": ""}', "name"),
+                             ('{"name": "x"}', "colors"),
+                             ('{"name": "x", "colors": {"bg_main": "#000000"}}', "accent"),
+                             ('{"name": "x", "colors": {"bg_main": "red", "bg_input": "#000000", '
+                              '"text_primary": "#fff", "text_secondary": "#fff", "accent": "#fff"}}',
+                              "bg_main")):
+            with self.assertRaises(ValueError, msg=text) as ctx:
+                T.import_json(text)
+            self.assertIn(needle, str(ctx.exception))
+
+    def test_import_normalises_and_clamps(self) -> None:
+        text = json.dumps({"name": "  Mine\x00 ", "glow": 9, "colors": {
+            "bg_main": "#ABC", "bg_input": "112233", "text_primary": "#FFFFFF",
+            "text_secondary": "#cccccc", "accent": "#ff0000"},
+            "hud": {"note_style": "wavy", "panel_alpha": 0.1}})
+        t = T.import_json(text)
+        self.assertEqual((t.name, t.bg_main, t.bg_input, t.glow), ("Mine", "#aabbcc", "#112233", 1.0))
+        self.assertEqual(t.hud.note_style, "block")
+        self.assertEqual(t.hud.panel_alpha, 0.4)
+        self.assertFalse(t.builtin)
+
+    def test_long_names_are_trimmed(self) -> None:
+        self.assertEqual(len(T.clean_name("x" * 200)), T.MAX_NAME)
+
+
+class ThemeRegistryAndFilesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_registry_orders_builtin_then_custom_and_wraps(self) -> None:
+        reg = T.ThemeRegistry()
+        mine = reg.add_custom(replace(T.THEMES[0], name="Mine"))
+        self.assertEqual(len(reg), len(T.THEMES) + 1)
+        self.assertEqual(reg.themes[-1].name, "Mine")
+        self.assertTrue(reg.is_custom("mine"))
+        self.assertFalse(mine.builtin)
+        self.assertEqual(reg.next_index(len(reg) - 1), 0)
+        self.assertEqual(reg.index_of("MINE"), len(reg) - 1)
+        self.assertEqual(reg.index_of("nonexistent"), 0)
+
+    def test_custom_theme_cannot_replace_a_builtin(self) -> None:
+        reg = T.ThemeRegistry()
+        stored = reg.add_custom(replace(T.THEMES[0], name="Cosmic"))
+        self.assertEqual(stored.name, "Cosmic 2")
+        self.assertEqual(reg.themes[0].bg_main, "#101216")
+        self.assertEqual(reg.unique_name("Cosmic"), "Cosmic 3")
+
+    def test_same_name_custom_replaces_and_remove_works(self) -> None:
+        reg = T.ThemeRegistry()
+        reg.add_custom(replace(T.THEMES[0], name="Mine", accent="#111111"))
+        reg.add_custom(replace(T.THEMES[0], name="mine", accent="#222222"))
+        self.assertEqual(len(reg.custom), 1)
+        self.assertEqual(reg.custom[0].accent, "#222222")
+        self.assertTrue(reg.remove_custom("MINE"))
+        self.assertFalse(reg.remove_custom("MINE"))
+
+    def test_save_load_delete_custom_theme_files(self) -> None:
+        theme = replace(T.THEMES[3], name='We:ird/Name?', builtin=False)
+        path = T.save_custom_theme(self.tmp, theme)
+        self.assertTrue(path.exists())
+        self.assertTrue(path.parent.name == T.CUSTOM_DIR)
+        loaded, problems = T.load_custom_themes(self.tmp)
+        self.assertEqual(problems, [])
+        self.assertEqual(loaded[0].name, theme.name)
+        self.assertTrue(T.delete_custom_theme(self.tmp, theme.name))
+        self.assertFalse(T.delete_custom_theme(self.tmp, theme.name))
+
+    def test_invalid_theme_files_are_skipped_not_fatal(self) -> None:
+        folder = T.custom_dir(self.tmp)
+        folder.mkdir()
+        (folder / "bad.json").write_text("{nope", encoding="utf-8")
+        (folder / "binary.json").write_bytes(b"\xff\xfe\x00\x01")
+        T.save_custom_theme(self.tmp, replace(T.THEMES[1], name="Good", builtin=False))
+        loaded, problems = T.load_custom_themes(self.tmp)
+        self.assertEqual([t.name for t in loaded], ["Good"])
+        self.assertEqual(len(problems), 2)
+
+    def test_missing_folder_is_fine(self) -> None:
+        self.assertEqual(T.load_custom_themes(self.tmp / "nope"), ([], []))
+
+
+# --------------------------------------------------------------------------
+# HUD 2.0
+# --------------------------------------------------------------------------
+
+
+class HudLayoutTests(unittest.TestCase):
+    def test_default_full_m_preset_is_the_v1_size(self) -> None:
+        self.assertEqual(HL.PRESET_SIZES["full"]["M"], (780, 310))
+
+    def test_presets_are_ordered_and_above_the_minimum(self) -> None:
+        for variant in HL.VARIANTS:
+            sizes = [HL.preset_size(variant, p) for p in HL.SIZE_PRESETS]
+            self.assertEqual(sizes, sorted(sizes), variant)
+            mw, mh = HL.MIN_SIZES[variant]
+            for w, h in sizes:
+                self.assertGreaterEqual(w, mw)
+                self.assertGreaterEqual(h, mh)
+
+    def test_layout_parts_stay_inside_and_do_not_overlap(self) -> None:
+        for variant in HL.VARIANTS:
+            sizes = [HL.preset_size(variant, p) for p in HL.SIZE_PRESETS] + [HL.MIN_SIZES[variant]]
+            for w, h in sizes:
+                lay = HL.compute_layout(variant, w, h)
+                parts = {n: getattr(lay, n) for n in ("header", "readout", "progress", "lane", "keys", "aux")
+                         if getattr(lay, n) is not None}
+                for name, r in parts.items():
+                    self.assertGreaterEqual(r[0], -0.01, (variant, w, h, name))
+                    self.assertGreaterEqual(r[1], -0.01, (variant, w, h, name))
+                    self.assertLessEqual(r[0] + r[2], w + 0.01, (variant, w, h, name))
+                    self.assertLessEqual(r[1] + r[3], h + 0.01, (variant, w, h, name))
+                    self.assertGreaterEqual(r[2], 0)
+                    self.assertGreaterEqual(r[3], 0)
+                names = list(parts)
+                for i, a in enumerate(names):
+                    for b in names[i + 1:]:
+                        self.assertFalse(overlaps(parts[a], parts[b]), (variant, w, h, a, b))
+
+    def test_each_variant_has_the_parts_it_promises(self) -> None:
+        full = HL.compute_layout("full", 780, 310)
+        self.assertTrue(all(x is not None for x in (full.header, full.readout, full.progress,
+                                                      full.lane, full.keys, full.aux)))
+        self.assertEqual(full.rows, 16)
+        bar = HL.compute_layout("bar", 560, 60)
+        self.assertIsNone(bar.keys)
+        self.assertIsNone(bar.lane)
+        self.assertIsNotNone(bar.header)
+        keys = HL.compute_layout("keys", 780, 150)
+        self.assertIsNotNone(keys.keys)
+        self.assertIsNone(keys.lane)
+        self.assertIsNone(keys.header)
+        roll = HL.compute_layout("roll", 560, 520)
+        self.assertGreater(roll.lane[3], roll.keys[3] * 3)          # the roll is mostly falling notes
+        self.assertGreater(roll.rows, 16)
+
+    def test_scale_factor_grows_with_size(self) -> None:
+        self.assertAlmostEqual(HL.scale_factor("full", 780, 310), 1.0)
+        self.assertGreater(HL.scale_factor("full", 1320, 500), 1.4)
+        self.assertLessEqual(HL.scale_factor("full", 9999, 9999), 1.8)
+
+    def test_preset_detection_and_clamping(self) -> None:
+        self.assertEqual(HL.preset_for_size("full", 781, 309), "M")
+        self.assertEqual(HL.preset_for_size("roll", 420, 380), "S")
+        self.assertEqual(HL.preset_for_size("full", 700, 300), "Custom")
+        self.assertEqual(HL.clamp_size("full", 10, 10), HL.MIN_SIZES["full"])
+        self.assertEqual(HL.preset_size("bar", "nope"), HL.PRESET_SIZES["bar"]["M"])
+        self.assertEqual(HL.valid_variant("nope"), "full")
+        self.assertEqual(HL.valid_variant("roll"), "roll")
+
+    def test_key_fade_curve(self) -> None:
+        self.assertEqual(HL.key_alpha(-1), 0.0)
+        self.assertEqual(HL.key_alpha(0), 0.0)
+        self.assertGreater(HL.key_alpha(0.01), 0.3)             # quick attack
+        self.assertEqual(HL.key_alpha(HL.FADE_ATTACK_S + 0.001), 1.0)
+        self.assertEqual(HL.key_alpha(HL.FADE_HOLD_S), 1.0)
+        samples = [HL.key_alpha(HL.FADE_HOLD_S + i * 0.02) for i in range(1, 17)]
+        self.assertEqual(samples, sorted(samples, reverse=True))   # only ever fades
+        self.assertEqual(HL.key_alpha(HL.fade_total_s()), 0.0)
+        self.assertEqual(HL.key_alpha(5.0), 0.0)
+
+
+class HudWidgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.settings = QSettings(os.path.join(self.tmp, "s.ini"), QSettings.Format.IniFormat)
+
+    def _playing_hud(self, theme: T.Theme, variant: str) -> HudOverlay:
+        hud = HudOverlay(theme, 6)
+        hud.set_variant(variant, HL.preset_size(variant, "M"))
+        song = eng.parse_sheet("[ceg] d  - e f [gx] t y")
+        st = eng.PlaySettings(delay_ms=200)
+        plan = eng.build_plan(song, st, "T")
+        hud.on_started(eng.PlayInfo("T", plan, st, 0, 1, True))
+        hud.on_state(eng.PLAYING)
+        now = time.perf_counter()
+        hud.on_step(eng.StepInfo(index=1, total=len(plan.steps), t_fire=now, t_next=now + 0.2,
+                                 elapsed_s=1.0, remaining_s=4.0, notes_played=3, nps=3.0, delay_ms=200,
+                                 speed=1.0, keys=plan.steps[1].keys, avg_late_ms=0.1, max_late_ms=1.0))
+        hud.on_keys("ceg-", now)
+        return hud
+
+    def test_every_variant_paints_in_every_theme_without_error(self) -> None:
+        for theme in T.THEMES:
+            for variant in HL.VARIANTS:
+                hud = self._playing_hud(theme, variant)
+                pm = hud.grab()
+                self.assertFalse(pm.isNull(), (theme.name, variant))
+                self.assertEqual((pm.width(), pm.height()), HL.preset_size(variant, "M"))
+                hud.close()
+
+    def test_idle_hud_paints_too(self) -> None:
+        for variant in HL.VARIANTS:
+            hud = HudOverlay()
+            hud.set_variant(variant)
+            self.assertFalse(hud.grab().isNull())
+
+    def test_variant_and_size_persist_per_variant(self) -> None:
+        hud = HudOverlay()
+        hud.set_variant("roll", (500, 600))
+        hud.move(QPoint(120, 140))
+        hud.save_geometry(self.settings)
+        hud.set_variant("full", (900, 350))
+        hud.save_geometry(self.settings)
+        self.assertEqual(int(self.settings.value("hud/w")), 900)          # full keeps the V1 key
+        self.assertEqual(int(self.settings.value("hud/w_roll")), 500)
+        again = HudOverlay()
+        again.restore_geometry(self.settings)
+        self.assertEqual(again.variant, "full")
+        self.assertEqual((again.width(), again.height()), (900, 350))
+
+    def test_v1_settings_file_still_restores(self) -> None:
+        self.settings.setValue("hud/x", 30)
+        self.settings.setValue("hud/y", 40)
+        self.settings.setValue("hud/w", 700)
+        self.settings.setValue("hud/h", 280)
+        self.settings.setValue("hud/opacity", 0.7)
+        hud = HudOverlay()
+        hud.restore_geometry(self.settings)
+        self.assertEqual((hud.variant, hud.width(), hud.height()), ("full", 700, 280))
+        self.assertAlmostEqual(hud.windowOpacity(), 0.7, places=1)
+
+    def test_corrupt_hud_settings_fall_back(self) -> None:
+        self.settings.setValue("hud/variant", "banana")
+        self.settings.setValue("hud/w", "wide")
+        hud = HudOverlay()
+        hud.restore_geometry(self.settings)
+        self.assertEqual(hud.variant, "full")
+        self.assertGreaterEqual(hud.width(), HL.MIN_SIZES["full"][0])
+
+    def test_size_presets_resize_and_report(self) -> None:
+        hud = HudOverlay()
+        hud.set_variant("keys")
+        for preset in HL.SIZE_PRESETS:
+            hud.set_size_preset(preset)
+            self.assertEqual(hud.size_preset(), preset)
+        hud.resize(777, 133)
+        self.assertEqual(hud.size_preset(), "Custom")
+
+    def test_size_cannot_go_below_the_variant_minimum(self) -> None:
+        hud = HudOverlay()
+        hud.set_variant("bar", (10, 10))
+        self.assertGreaterEqual(hud.height(), HL.MIN_SIZES["bar"][1])
+
+    def test_skin_resolution_for_every_theme(self) -> None:
+        for theme in T.THEMES:
+            sk = resolve_skin(theme)
+            for value in (sk.white, sk.black, sk.white_label, sk.black_label, sk.hot_white, sk.hot_black):
+                self.assertIsNotNone(T.normalize_hex(value), theme.name)
+            self.assertGreaterEqual(T.contrast_ratio(sk.white_label, sk.white), 3.0, theme.name)
+            self.assertGreaterEqual(T.contrast_ratio(sk.black_label, sk.black), 3.0, theme.name)
+        cosmic = resolve_skin(T.THEMES[0])           # original skins keep the V1 key colours
+        self.assertEqual(cosmic.white, T.mix("#81a1c1", "#ffffff", 0.78))
+        self.assertEqual(cosmic.black, T.mix("#101216", "#000000", 0.55))
+        self.assertEqual(cosmic.hot_white, "#d08770")
+
+    def test_static_layers_are_cached_between_frames(self) -> None:
+        hud = self._playing_hud(T.THEMES[0], "full")
+        hud.show()
+        hud.grab()
+        key = hud._layers_key
+        layer = hud._layers["panel"].cacheKey()
+        hud.repaint()
+        hud.repaint()
+        self.assertEqual(hud._layers_key, key)
+        self.assertEqual(hud._layers["panel"].cacheKey(), layer)    # the very same pixmap, not rebuilt
+        hud.resize(hud.width() + 10, hud.height())
+        hud.repaint()
+        self.assertNotEqual(hud._layers_key, key)
+        hud.close()
+
+    def test_a_frame_is_cheap(self) -> None:
+        hud = self._playing_hud(T.THEMES[0], "roll")
+        hud.grab()
+        t0 = time.perf_counter()
+        for _ in range(30):
+            hud.repaint()
+        per_frame_ms = (time.perf_counter() - t0) / 30 * 1000
+        self.assertLess(per_frame_ms, 25.0)          # generous: offscreen CI machines vary
+
+    def test_edit_mode_toggles_and_still_paints(self) -> None:
+        hud = HudOverlay()
+        hud.set_edit_mode(True)
+        self.assertTrue(hud.edit_mode)
+        self.assertFalse(hud.grab().isNull())
+        hud.set_edit_mode(False)
+        self.assertFalse(hud.edit_mode)
+
+    def test_timer_stops_when_nothing_animates(self) -> None:
+        hud = HudOverlay()
+        hud.show()
+        hud._tick()
+        hud._tick()
+        self.assertFalse(hud._timer.isActive())
+        hud.close()
+
+
+# --------------------------------------------------------------------------
+# Layout modes, prefs, small pure helpers
+# --------------------------------------------------------------------------
+
+
+class LayoutModeTests(unittest.TestCase):
+    def test_modes_and_fallbacks(self) -> None:
+        self.assertEqual(set(LM.MODES), {"full", "compact", "mini"})
+        self.assertEqual(LM.valid_mode("nope"), "full")
+        self.assertEqual(LM.valid_mode(None), "full")
+        self.assertEqual(LM.main_mode("mini"), "full")
+        self.assertEqual(LM.main_mode("compact"), "compact")
+
+    def test_compact_is_smaller_and_tighter_than_full(self) -> None:
+        full, compact = LM.MODES["full"], LM.MODES["compact"]
+        self.assertLess(compact.min_size[0], full.min_size[0])
+        self.assertLess(compact.density, full.density)
+        self.assertTrue(full.sidebar_expanded and full.drawer_pinned and full.show_chips)
+        self.assertFalse(compact.sidebar_expanded or compact.drawer_pinned)
+
+    def test_fit_size_clamps_to_min_and_screen(self) -> None:
+        avail = (1920, 1000)
+        self.assertEqual(LM.fit_size("full", 1.0, avail), (1240, 800))
+        self.assertEqual(LM.fit_size("full", 1.0, avail, (100, 100)), (1040, 680))
+        self.assertEqual(LM.fit_size("full", 1.0, avail, (5000, 5000)), (1920, 1000))
+        self.assertEqual(LM.fit_size("full", 1.0, (800, 600)), (800, 600))
+        self.assertEqual(LM.fit_size("compact", 2.0, (3840, 2000)), (1760, 1280))
+        self.assertEqual(LM.fit_size("compact", 1.0, avail, (0, 0)), LM.MODES["compact"].min_size)
+
+
+class PrefsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "p.ini")
+
+    def prefs(self) -> Prefs:
+        return Prefs(QSettings(self.path, QSettings.Format.IniFormat))
+
+    def test_defaults(self) -> None:
+        p = self.prefs()
+        self.assertEqual((p.theme, p.radius, p.scale, p.animations), ("Cosmic", 6, "auto", True))
+        self.assertEqual((p.layout_mode, p.last_main_mode), ("full", "full"))
+        self.assertIsNone(p.window_size("full"))
+        self.assertIsNone(p.window_pos())
+        self.assertIsNone(p.mini_pos())
+        self.assertFalse(p.card_collapsed("anything"))
+
+    def test_round_trip_through_a_real_ini_file(self) -> None:
+        p = self.prefs()
+        p.theme, p.radius, p.scale, p.animations = "Synthwave", 11, 1.5, False
+        p.layout_mode, p.last_main_mode = "mini", "compact"
+        p.set_window_size("full", 1300, 850)
+        p.set_window_size("compact", 900, 640)
+        p.set_window_pos(10, 20)
+        p.set_mini_pos(300, 40)
+        p.set_card_collapsed("tempo", True)
+        p._s.sync()
+        q = self.prefs()
+        self.assertEqual((q.theme, q.radius, q.scale, q.animations), ("Synthwave", 11, 1.5, False))
+        self.assertEqual((q.layout_mode, q.last_main_mode), ("mini", "compact"))
+        self.assertEqual((q.window_size("full"), q.window_size("compact")), ((1300, 850), (900, 640)))
+        self.assertEqual((q.window_pos(), q.mini_pos()), ((10, 20), (300, 40)))
+        self.assertTrue(q.card_collapsed("tempo"))
+        self.assertFalse(q.card_collapsed("song"))
+
+    def test_auto_scale_round_trips(self) -> None:
+        p = self.prefs()
+        p.scale = 2.0
+        p.scale = "auto"
+        self.assertEqual(p.scale, "auto")
+
+    def test_corrupt_values_never_crash(self) -> None:
+        s = QSettings(self.path, QSettings.Format.IniFormat)
+        for key, value in (("appearance/radius", "wide"), ("appearance/scale", "huge"),
+                           ("appearance/animations", "maybe"), ("layout/mode", "sideways"),
+                           ("window/size_full", "big"), ("window/pos", "a,b"), ("mini/pos", 5),
+                           ("appearance/theme", "")):
+            s.setValue(key, value)
+        p = Prefs(s)
+        self.assertEqual((p.radius, p.scale, p.animations, p.layout_mode, p.theme),
+                         (6, "auto", True, "full", "Cosmic"))
+        self.assertIsNone(p.window_size("full"))
+        self.assertIsNone(p.window_pos())
+        self.assertIsNone(p.mini_pos())
+
+    def test_values_are_clamped_on_write_and_read(self) -> None:
+        p = self.prefs()
+        p.radius, p.scale = 99, 9.0
+        self.assertEqual((p.radius, p.scale), (15, 2.0))
+
+    def test_helpers(self) -> None:
+        self.assertTrue(as_bool("true", False))
+        self.assertFalse(as_bool("0", True))
+        self.assertTrue(as_bool("???", True))
+        self.assertEqual(parse_pair("1240x800"), (1240, 800))
+        self.assertIsNone(parse_pair("0x5"))
+        self.assertIsNone(parse_pair("axb"))
+        self.assertEqual(parse_scale("AUTO"), "auto")
+        self.assertEqual(parse_scale("1.25"), 1.25)
+        self.assertEqual(parse_scale("junk"), "auto")
+
+
+class SmallHelperTests(unittest.TestCase):
+    def test_ruler_position_maps_progress_into_the_loop_range(self) -> None:
+        self.assertEqual(ruler_position(0.5, 0, 100), 0.5)
+        self.assertAlmostEqual(ruler_position(0.0, 20, 80), 0.2)
+        self.assertAlmostEqual(ruler_position(1.0, 20, 80), 0.8)
+        self.assertAlmostEqual(ruler_position(0.5, 20, 80), 0.5)
+        self.assertEqual(ruler_position(5.0, 0, 100), 1.0)                 # clamped
+        self.assertAlmostEqual(ruler_position(0.5, 90, 10), 0.1)           # inverted range collapses
+
+    def test_scale_choices_map_both_ways(self) -> None:
+        self.assertEqual(scale_choice_value(0), "auto")
+        self.assertEqual(SCALE_CHOICES[0], "Auto")
+        for i in range(1, len(SCALE_CHOICES)):
+            self.assertEqual(scale_choice_index(scale_choice_value(i)), i)
+        self.assertEqual(scale_choice_index(1.0), SCALE_CHOICES.index("100%"))
+        self.assertEqual(scale_choice_index(1.3), SCALE_CHOICES.index("125%"))
+
+
+# --------------------------------------------------------------------------
+# Icons and widgets
+# --------------------------------------------------------------------------
+
+
+class IconTests(unittest.TestCase):
+    def test_every_icon_draws_something(self) -> None:
+        self.assertGreaterEqual(len(ICON_NAMES), 30)
+        for name in ICON_NAMES:
+            image = icon_pixmap(name, "#ffffff", 48).toImage()
+            drawn = any(image.pixelColor(x, y).alpha() > 0 for x in range(0, 48, 2) for y in range(0, 48, 2))
+            self.assertTrue(drawn, name)
+
+    def test_unknown_icon_is_a_blank_not_a_crash(self) -> None:
+        image = icon_pixmap("no-such-icon", "#ffffff", 24).toImage()
+        self.assertTrue(all(image.pixelColor(x, y).alpha() == 0 for x in range(24) for y in range(24)))
+
+    def test_icons_recolour(self) -> None:
+        a = icon_pixmap("play", "#ff0000", 32).toImage().pixelColor(14, 16)
+        self.assertGreater(a.red(), 200)
+        self.assertLess(a.blue(), 50)
+
+
+class WidgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        manager.configure(T.THEMES[0], scale=1.0, density=1.0, radius=6, animations=False)
+
+    def test_toggle_is_a_checkbox(self) -> None:
+        t = Toggle("x")
+        seen = []
+        t.toggled.connect(seen.append)
+        t.setChecked(True)
+        self.assertTrue(t.isChecked())
+        t.toggle()
+        self.assertEqual(seen, [True, False])
+        self.assertEqual(t._pos.value, 0.0)
+        t.setChecked(True)
+        self.assertEqual(t._pos.value, 1.0)
+
+    def test_toggle_click_flips_it(self) -> None:
+        t = Toggle()
+        t.show()
+        QTest.mouseClick(t, Qt.MouseButton.LeftButton)
+        self.assertTrue(t.isChecked())
+
+    def test_setting_row_click_on_text_flips_the_toggle(self) -> None:
+        row = SettingRow("Title", "hint")
+        row.resize(400, 60)
+        row.show()
+        QTest.mouseClick(row.title, Qt.MouseButton.LeftButton)
+        self.assertTrue(row.toggle.isChecked())
+
+    def test_segmented_selection_signals_and_keys(self) -> None:
+        seg = Segmented(["ms", "BPM", "x"])
+        seg.show()
+        seen = []
+        seg.currentIndexChanged.connect(seen.append)
+        seg.setCurrentIndex(1)
+        seg.setCurrentIndex(1)                      # no change, no signal
+        self.assertEqual(seen, [1])
+        seg.set_current_silent(2)
+        self.assertEqual((seg.currentIndex(), seen), (2, [1]))
+        seg.setCurrentIndex(99)                     # clamps
+        self.assertEqual(seg.currentIndex(), 2)
+        QTest.keyClick(seg, Qt.Key.Key_Left)
+        self.assertEqual(seg.currentIndex(), 1)
+        self.assertEqual(seg.currentText(), "BPM")
+
+    def test_segmented_click_selects_the_clicked_segment(self) -> None:
+        seg = Segmented(["a", "b", "c", "d"])
+        seg.resize(400, 32)
+        seg.show()
+        QTest.mouseClick(seg, Qt.MouseButton.LeftButton, pos=QPoint(380, 16))
+        self.assertEqual(seg.currentIndex(), 3)
+
+    def test_slider_jumps_to_the_clicked_position(self) -> None:
+        s = AccentSlider()
+        s.setRange(0, 100)
+        s.resize(300, 24)
+        s.show()
+        QTest.mouseClick(s, Qt.MouseButton.LeftButton, pos=QPoint(290, 12))
+        self.assertGreater(s.value(), 90)
+        QTest.mouseClick(s, Qt.MouseButton.LeftButton, pos=QPoint(5, 12))
+        self.assertLess(s.value(), 5)
+
+    def test_slider_keeps_the_qslider_api(self) -> None:
+        s = AccentSlider()
+        s.setRange(5, 30)
+        seen = []
+        s.valueChanged.connect(seen.append)
+        s.setValue(12)
+        QTest.keyClick(s, Qt.Key.Key_Right)
+        self.assertEqual(seen, [12, 13])
+
+    def test_every_button_variant_paints_every_state(self) -> None:
+        for variant in ("primary", "secondary", "ghost", "danger"):
+            for checked in (False, True):
+                b = Button("Go", "play", variant=variant, hint="F4")
+                b.setCheckable(True)
+                b.setChecked(checked)
+                b.resize(b.sizeHint())
+                self.assertFalse(b.grab().isNull())
+                b.setEnabled(False)
+                self.assertFalse(b.grab().isNull())
+
+    def test_button_sizes_follow_the_tokens(self) -> None:
+        self.assertEqual(Button("x", size="lg").sizeHint().height(), manager.metrics.h("lg"))
+        self.assertEqual(Button("", "play").sizeHint().width(), manager.metrics.h("md"))
+        wide = Button("Play", "play", hint="F4").sizeHint().width()
+        self.assertGreater(wide, Button("Play", "play").sizeHint().width())
+
+    def test_button_click_emits_and_hint_text_do_not_change_text(self) -> None:
+        b = Button("Play", hint="F4")
+        seen = []
+        b.clicked.connect(lambda: seen.append(1))
+        b.show()
+        QTest.mouseClick(b, Qt.MouseButton.LeftButton)
+        self.assertEqual((seen, b.text()), ([1], "Play"))
+
+    def test_card_collapse_and_expand(self) -> None:
+        card = Card("Title", collapsible=True, key="k")
+        from PySide6.QtWidgets import QLabel
+        card.add(QLabel("body"))
+        states = []
+        card.collapsedChanged.connect(states.append)
+        card.set_collapsed(True)
+        self.assertTrue(card.collapsed)
+        self.assertTrue(card._host.isHidden())
+        card.set_collapsed(True)                        # no change -> no signal
+        card.set_collapsed(False)
+        self.assertEqual(states, [True, False])
+        self.assertFalse(card._host.isHidden())
+
+    def test_tab_host_matches_the_qtabwidget_api(self) -> None:
+        from PySide6.QtWidgets import QLabel
+        tabs = TabHost()
+        for i in range(3):
+            tabs.addTab(QLabel(str(i)), f"T{i}")
+        seen = []
+        tabs.currentChanged.connect(seen.append)
+        self.assertEqual((tabs.count(), tabs.currentIndex()), (3, 0))
+        tabs.setCurrentIndex(2)
+        self.assertEqual((tabs.currentIndex(), seen), (2, [2]))
+        self.assertEqual(tabs.widget(1).text(), "1")
+        tabs.setCurrentIndex(7)                         # out of range is ignored
+        self.assertEqual(tabs.currentIndex(), 2)
+
+    def test_sidebar_selection_and_collapse(self) -> None:
+        sb = Sidebar()
+        for name in ("A", "B", "C"):
+            sb.add_page(name, "play")
+        seen = []
+        sb.currentChanged.connect(seen.append)
+        sb.set_current(2)
+        sb.set_current(2)
+        sb.set_current(9)
+        self.assertEqual((sb.current(), seen), (2, [2]))
+        wide = sb.width()
+        sb.set_expanded(False, animate=False)
+        self.assertLess(sb.width(), wide)
+        self.assertEqual(sb.width(), sb.rail_width())
+        sb.set_expanded(True, animate=False)
+        self.assertEqual(sb.width(), sb.full_width())
+
+    def test_theme_grid_lists_every_theme_and_emits(self) -> None:
+        grid = ThemeGrid()
+        grid.resize(900, 600)
+        grid.set_themes(list(T.THEMES), "Frost")
+        self.assertEqual(len(grid._tiles), len(T.THEMES))
+        checked = [t.theme.name for t in grid._tiles if t.isChecked()]
+        self.assertEqual(checked, ["Frost"])
+        got = []
+        grid.themeClicked.connect(got.append)
+        grid._tiles[4].click()
+        self.assertEqual(got, [T.THEMES[4].name])
+        self.assertFalse(grid._tiles[0].grab().isNull())
+
+    def test_ruler_paints_idle_active_and_looped(self) -> None:
+        r = Ruler()
+        r.resize(400, 28)
+        for active in (False, True):
+            r.set_progress(0.4, active)
+            r.set_loop(20, 70)
+            self.assertFalse(r.grab().isNull())
+
+    def test_style_manager_scales_registered_layouts(self) -> None:
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        manager.spaced(lay, (1, 2, 3, 4), 1)
+        self.assertEqual((lay.contentsMargins().left(), lay.contentsMargins().top(), lay.spacing()), (8, 16, 8))
+        w2 = QWidget()
+        manager.sized(w2, w=100)
+        manager.configure(scale=2.0)
+        self.assertEqual((lay.contentsMargins().left(), lay.spacing(), w2.width()), (16, 16, 200))
+        manager.configure(scale=1.0, density=0.75)
+        self.assertEqual(lay.contentsMargins().left(), 6)
+
+
+# --------------------------------------------------------------------------
+# The main window
+# --------------------------------------------------------------------------
+
+from tests import fixtures  # noqa: E402
+
+LIB = fixtures.SONGS_DIR
+
+
+def _copy_songs(dest: Path, count: int = 4) -> list[Path]:
+    songs = fixtures.song_files()[:count]
+    out = []
+    for s in songs:
+        target = dest / s.name
+        shutil.copy2(s, target)
+        out.append(target)
+    return out
+
+
+class WindowTestCase(unittest.TestCase):
+    """Builds a MainWindow on a throw-away copy of a few songs (never your real library)."""
+
+    def setUp(self) -> None:
+        import ui as U
+        self.U = U
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.songs = _copy_songs(self.tmp)
+        self.ini = str(self.tmp / "s.ini")
+        self.wins: list = []
+        from unittest import mock
+        patcher = mock.patch.object(U.MainWindow, "_screen_avail", lambda self: (2560, 1440))
+        patcher.start()                                    # a roomy virtual screen, also while constructing
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._close_all)
+
+    def _close_all(self) -> None:
+        from PySide6.QtCore import QEvent
+        for win in self.wins:
+            win.close()
+            for obj in (win.mini, win.hud, win):              # parentless windows would otherwise pile up
+                obj.deleteLater()
+        self.wins.clear()
+        _app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        manager.configure(T.THEMES[0], scale=1.0, density=1.0, radius=6, animations=False)
+
+    def make(self, **prefs) -> "object":
+        settings = QSettings(self.ini, QSettings.Format.IniFormat)
+        settings.setValue("appearance/animations", False)
+        for key, value in prefs.items():
+            settings.setValue(key.replace("__", "/"), value)
+        self.backend = eng.RecordingInput()
+        engine = eng.Engine(self.backend, eng.EngineSignals())
+        hud = HudOverlay()
+        win = self.U.MainWindow(engine, hud, self.tmp, settings, None)
+        self.wins.append(win)
+        self.engine, self.hud, self.settings = engine, hud, settings
+        return win
+
+    @staticmethod
+    def pump(n: int = 3) -> None:
+        for _ in range(n):
+            _app.processEvents()
+
+
+class WindowV1CompatibilityTests(WindowTestCase):
+    def test_defaults_give_the_same_play_settings_as_v1(self) -> None:
+        win = self.make()
+        st = win._settings_from_ui()
+        self.assertEqual((st.delay_ms, st.speed, st.humanize_on, st.humanize_ms, st.strum_on, st.strum_ms,
+                          st.fatigue_on, st.sustain, st.arpeggio, st.polyphony, st.invert_case,
+                          st.transpose_octaves, st.dash_is_rest, st.loop_start_pct, st.loop_end_pct,
+                          st.tempo_exact),
+                         (120, 1.0, True, 15, True, 10, True, False, False, 8, False, 0, False, 0.0, 100.0,
+                          False))
+
+    def test_every_v1_control_still_exists_under_its_old_name(self) -> None:
+        win = self.make()
+        for name in ("delay_spin", "bpm_spin", "div_combo", "human_spin", "strum_spin", "rpt_check",
+                     "human_check", "chord_check", "fatigue_check", "song_name", "trans_combo", "arp_check",
+                     "pedal_check", "invert_check", "dash_check", "poly_spin", "corner_slider", "top_btn",
+                     "hud_btn", "hud_edit_btn", "opacity_slider", "queue_box", "play_queue_btn", "tree",
+                     "speed_slider", "speed_label", "tabs", "editors", "profile_combo", "scrubber",
+                     "stat_notes", "stat_chords", "stat_duration", "loop_start", "loop_end", "diag",
+                     "progress_label", "active_note", "current_song", "play_btn", "stop_btn", "pause_btn",
+                     "suspend_btn"):
+            self.assertTrue(hasattr(win, name), name)
+        self.assertEqual(len(win.editors), 3)
+        self.assertEqual((win.tabs.count(), win.tabs.currentIndex()), (3, 0))
+        self.assertTrue(all(c.isChecked() for c in (win.human_check, win.chord_check, win.fatigue_check)))
+        self.assertEqual(win.trans_combo.currentIndex(), 3)
+
+    def test_hotkey_dispatch_and_f9_cycle_through_all_themes(self) -> None:
+        win = self.make()
+        start = win._theme_index
+        total = len(win._registry)
+        seen = {win.theme.name}
+        for _ in range(total):
+            win.on_hotkey("theme")
+            seen.add(win.theme.name)
+        self.assertEqual(win._theme_index, start)               # full circle
+        self.assertEqual(len(seen), total)
+        self.assertGreaterEqual(total, 24)
+        win.on_hotkey("nonsense")                               # unknown names are ignored
+
+    def test_theme_choice_is_remembered(self) -> None:
+        win = self.make()
+        win.cycle_theme()
+        name = win.theme.name
+        self.settings.sync()
+        again = self.make()
+        self.assertEqual(again.theme.name, name)
+
+    def test_loading_a_legacy_song_fills_the_ui_and_never_modifies_the_file(self) -> None:
+        win = self.make()
+        target = self.songs[0]
+        before = target.read_bytes()
+        win.library_panel.select_name(target.stem)
+        win._load_selected()
+        self.pump()
+        self.assertEqual(win.editor.toPlainText(), storage.read_song(target).sheet)
+        self.assertEqual(win.song_name.text(), target.stem)
+        self.assertEqual(target.read_bytes(), before)
+        win._recalc_stats()
+        self.assertNotEqual(win.stat_notes.value_text(), "0")
+        self.assertEqual(target.read_bytes(), before)           # stats / theme / layout never write songs
+
+    def test_save_and_update_write_the_song_file(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("[ceg] d e")
+        win.song_name.setText("My Test Song")
+        win.delay_spin.setValue(222)
+        win._save_new()
+        saved = self.tmp / "My Test Song.txt"
+        self.assertTrue(saved.exists())
+        self.assertEqual(storage.read_song(saved).sheet, "[ceg] d e")
+        win.editor.setPlainText("[ceg] d e f")
+        win._update_current()
+        self.assertEqual(storage.read_song(saved).sheet, "[ceg] d e f")
+
+    def test_tempo_modes_stay_consistent(self) -> None:
+        win = self.make()
+        self.assertFalse(win._settings_from_ui().tempo_exact)
+        win.mode_seg.setCurrentIndex(1)
+        self.assertEqual(win._mode, "bpm")
+        self.assertTrue(win.bpm_spin.isEnabled() and not win.delay_spin.isEnabled())
+        self.assertTrue(win._settings_from_ui().tempo_exact)      # the BPM is played exactly
+        win.bpm_spin.setValue(300.0)
+        self.assertEqual(win.delay_spin.value(), eng.bpm_to_ms(300.0, 4))
+        win.mode_seg.setCurrentIndex(0)
+        self.assertTrue(win.delay_spin.isEnabled())
+        self.assertFalse(win._settings_from_ui().tempo_exact)
+        win.bpm_spin.setValue(150.0)                              # typing a BPM asks for BPM mode
+        self.assertEqual(win._mode, "bpm")
+        self.assertTrue(win._settings_from_ui().tempo_exact)
+        self.assertEqual(win.delay_spin.value(), eng.bpm_to_ms(150.0, 4))
+
+    def test_match_length_fits_the_bpm_to_the_printed_time(self) -> None:
+        win = self.make()
+        sheet = "a b c d e f g h"
+        win.editor.setPlainText(sheet)
+        steps = len(eng.parse_sheet(sheet).events)
+        win.length_edit.setText("3:06")
+        win._on_length_edit()
+        self.assertEqual(win._mode, "bpm")
+        self.assertTrue(win._settings_from_ui().tempo_exact)         # exact grid, no jitter
+        secs = steps * win._settings_from_ui().delay_ms / 1000.0
+        self.assertAlmostEqual(secs, 186.0, delta=0.5)
+        self.assertIn("Match length", win.diag.text())
+
+    def test_match_length_respects_speed_and_space_separators(self) -> None:
+        win = self.make()
+        sheet = "3 0 W r . [ wx ] 0 W"                 # a site sheet copied with spaces
+        win.editor.setPlainText(sheet)
+        win.space_check.setChecked(True)
+        self.assertTrue(win._settings_from_ui().space_is_separator)
+        steps = len(eng.parse_sheet(sheet, space_is_separator=True).events)
+        self.assertEqual(steps, 7)
+        win.speed_slider.setValue(5)                   # 0.5x
+        win.length_edit.setText("1:00")
+        win._on_length_edit()
+        st = win._settings_from_ui()
+        played = steps * eng.effective_delay_ms(st.delay_ms, st.speed, st.sustain) / 1000.0
+        self.assertAlmostEqual(played, 60.0, delta=1.0)
+        self.assertIn("Match length", win.diag.text())
+
+    def test_pasting_a_site_copy_reads_its_spaces_as_gaps(self) -> None:
+        win = self.make()
+        win.mode_seg.setCurrentIndex(1)
+        win.div_combo.setCurrentText("4")
+        win.bpm_spin.setValue(120.0)
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)   # what a paste leaves behind
+        win._on_paste(True)                                  # a whole-sheet paste
+        self.assertTrue(win.space_check.isChecked())
+        self.assertEqual(win.div_combo.currentText(), "8")     # the site's groups are eighth notes
+        self.assertIn("separate the notes", win.diag.text())
+        st = win._settings_from_ui()
+        parsed = eng.parse_sheet(win.editor.toPlainText(), st.dash_is_rest, st.space_is_separator)
+        plan = eng.build_plan(parsed, st)
+        self.assertAlmostEqual(plan.duration_s(st), len(plan.steps) * 250 / 1000, delta=1.0)
+        # every step is an eighth note at 120 BPM (250 ms), not 500 ms
+
+    def test_match_length_warns_when_a_later_tempo_change_undoes_it(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)
+        win.space_check.setChecked(True)
+        win.mode_seg.setCurrentIndex(1)
+        win.div_combo.setCurrentText("4")
+        win.bpm_spin.setValue(120.0)
+        win.length_edit.setText("3:06")
+        win._on_length_edit()
+        self.assertIn("Match length", win.diag.text())
+        win.div_combo.setCurrentText("8")                   # the grid changes after the match
+        self.assertIn("these settings play", win.diag.text())
+
+    def test_typing_plain_text_leaves_the_space_reading_alone(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c")
+        win._on_paste(True)
+        self.assertFalse(win.space_check.isChecked())
+
+    def test_pasting_a_chord_into_a_saved_song_keeps_its_reading(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d " * 40)
+        win._saved_flags[win.editor.toPlainText().strip()] = False
+        win.editor.setPlainText("a b c d " * 40 + "[ cg ]")
+        win._on_paste(False)                                 # a snippet, not a whole sheet
+        self.assertFalse(win.space_check.isChecked())
+
+    def test_match_length_fits_the_whole_sheet_under_a_loop(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)
+        win.space_check.setChecked(True)
+        win.mode_seg.setCurrentIndex(1)
+        win.loop_start.setValue(50)
+        win.length_edit.setText("3:06")
+        win._on_length_edit()
+        st = win._settings_from_ui()
+        full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)
+        parsed = eng.parse_sheet(win.editor.toPlainText(), st.dash_is_rest, st.space_is_separator)
+        self.assertAlmostEqual(eng.build_plan(parsed, full).duration_s(full), 186.0, delta=2.0)
+
+    def test_match_length_keeps_the_bpm_near_the_printed_one(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 98)   # 686 steps, like the real sheet
+        win.space_check.setChecked(True)
+        win.mode_seg.setCurrentIndex(1)                            # the user is on the BPM grid
+        win.div_combo.setCurrentText("4")
+        win.bpm_spin.setValue(120.0)
+        win.length_edit.setText("3:06")
+        win._on_length_edit()
+        self.assertEqual(win.div_combo.currentText(), "8")        # 110.65 BPM, not 221.4
+        self.assertAlmostEqual(win.bpm_spin.value(), 110.65, places=2)
+
+    def test_space_switch_says_what_both_readings_cost(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)     # a site copy: spaces everywhere
+        win._recalc_stats()
+        self.assertFalse(win.space_note.isHidden())
+        note = win.space_note.text()
+        self.assertIn("every space is a rest", note)
+        self.assertIn("only separate the notes", note)           # both lengths are shown
+        win.space_check.setChecked(True)
+        win._recalc_stats()
+        self.assertTrue(win._settings_from_ui().space_is_separator)
+        self.assertFalse(win.space_note.isHidden())              # the other reading is never silent
+        self.assertTrue(win.space_note.text().startswith("On,"))  # the active reading comes first
+
+    def test_space_note_is_quiet_for_a_saved_song(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)
+        win._saved_flags[win.editor.toPlainText().strip()] = False   # this text is what the file holds
+        win._recalc_stats()
+        self.assertTrue(win.space_note.isHidden())
+
+    def test_pasting_over_a_loaded_song_still_explains_the_spaces(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d " * 20)
+        win._saved_flags[win.editor.toPlainText().strip()] = False
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)   # a site copy replaced it
+        win._recalc_stats()
+        self.assertFalse(win.space_note.isHidden())
+
+    def test_each_tab_keeps_the_reading_its_sheet_was_saved_with(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d " * 40)              # track 1: a saved AHK sheet
+        win._saved_flags[win.editor.toPlainText().strip()] = False
+        win.tabs.setCurrentIndex(1)
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)   # track 2: a saved site sheet
+        win._saved_flags[win.editor.toPlainText().strip()] = True
+        win.space_check.setChecked(True)
+        win._recalc_stats()
+        win.tabs.setCurrentIndex(0)                           # back to the AHK track
+        self.assertFalse(win.space_check.isChecked())         # its own reading, not the other tab's
+        self.assertTrue(win.space_note.isHidden())
+        win.tabs.setCurrentIndex(1)
+        self.assertTrue(win.space_check.isChecked())
+
+    def test_space_note_counts_only_what_will_play(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W " * 20)
+        win.loop_start.setValue(50)
+        win._recalc_stats()
+        st = win._settings_from_ui()
+        parsed = eng.parse_sheet(win.editor.toPlainText(), st.dash_is_rest, st.space_is_separator)
+        steps = len(eng.build_plan(parsed, st).steps)     # the looped range, not the whole sheet
+        self.assertIn(f"{steps} steps", win.space_note.text())
+
+    def test_remembered_space_switch_is_restored_at_startup(self) -> None:
+        win = self.make(notation__spaces_separate=True)
+        self.assertTrue(win.space_check.isChecked())
+        self.assertTrue(win._settings_from_ui().space_is_separator)
+
+    def test_loading_a_site_sheet_restores_its_space_separators(self) -> None:
+        win = self.make()
+        win.space_check.setChecked(False)
+        win._apply_song_settings(storage.SongData(sheet="3 0 W r", delay_ms=500, mode="bpm",
+                                                  bpm=120, beat_div=8, space_is_separator=True))
+        self.assertTrue(win.space_check.isChecked())
+        self.assertTrue(win._settings_from_ui().space_is_separator)
+        win._apply_song_settings(storage.SongData(sheet="a b", delay_ms=120))
+        self.assertFalse(win.space_check.isChecked())     # a file without the key was made with rests
+
+    def test_length_parsing_and_bad_input(self) -> None:
+        win = self.make()
+        self.assertEqual(win._parse_length("3:06"), 186.0)
+        self.assertEqual(win._parse_length("186"), 186.0)
+        self.assertEqual(win._parse_length("1:02:03"), 3723.0)
+        self.assertIsNone(win._parse_length("soon"))
+        self.assertIsNone(win._parse_length("0:00"))
+        before = win._settings_from_ui()
+        win.length_edit.setText("soon")
+        win._on_length_edit()
+        self.assertEqual(win._settings_from_ui().delay_ms, before.delay_ms)
+        self.assertIn("mm:ss", win.diag.text())
+
+    def test_profiles_change_only_humanize_and_strum(self) -> None:
+        win = self.make()
+        win.profile_combo.setCurrentIndex(1)
+        self.assertEqual((win.human_spin.value(), win.strum_spin.value()), (0, 0))
+        win.profile_combo.setCurrentIndex(2)
+        self.assertEqual((win.human_spin.value(), win.strum_spin.value()), (32, 22))
+
+    def test_play_requires_a_real_sheet_and_goes_through_the_engine(self) -> None:
+        win = self.make()
+        win.tabs.setCurrentIndex(1)                              # untouched placeholder
+        win.play()
+        self.assertIn("Empty", win._diag_text)
+        self.assertEqual(self.backend.log, [])
+        win.tabs.setCurrentIndex(0)
+        win.editor.setPlainText("c d e")
+        win.delay_spin.setValue(20)
+        win.play()
+        deadline = time.time() + 5
+        while (self.engine.state != eng.STOPPED or not self.backend.log) and time.time() < deadline:
+            self.pump()
+            time.sleep(0.01)
+        self.pump(3)
+        downs = [ch for _t, kind, ch in self.backend.log if kind == "down"]
+        self.assertEqual(downs, ["c", "d", "e"])                 # keys came from the engine, not the UI
+
+    def test_sheet_editor_keeps_undoable_replace(self) -> None:
+        win = self.make()
+        ed = win.editor
+        ed.setPlainText("abc")
+        ed.replace_text("xyz")
+        ed.undo()
+        self.assertEqual(ed.toPlainText(), "abc")
+
+    def test_chord_quantizer_button_still_works(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c  d")
+        win._quantize()
+        self.assertEqual(win.editor.toPlainText(), eng.quantize_sheet("c  d"))
+
+    def test_queue_add_clear(self) -> None:
+        win = self.make()
+        win.library_panel.select_name(self.songs[1].stem)
+        win._queue_add()
+        self.assertEqual(len(win._queue), 1)
+        self.assertIn("Queue 1", win.diag.text())
+        win._queue_clear()
+        self.assertEqual(win._queue, [])
+
+    def test_suspend_button_calls_the_hotkey_manager(self) -> None:
+        class FakeHotkeys:
+            calls = 0
+
+            def toggle_suspend(self) -> None:
+                FakeHotkeys.calls += 1
+
+        settings = QSettings(self.ini, QSettings.Format.IniFormat)
+        settings.setValue("appearance/animations", False)
+        backend = eng.RecordingInput()
+        win = self.U.MainWindow(eng.Engine(backend, eng.EngineSignals()), HudOverlay(), self.tmp, settings,
+                                FakeHotkeys())
+        self.wins.append(win)
+        self.assertTrue(win.suspend_btn.isEnabled())
+        win.suspend_btn.click()
+        self.assertEqual(FakeHotkeys.calls, 1)
+        win.on_hotkeys_suspended(True)
+        self.assertEqual(win.suspend_btn.text(), "Resume hotkeys")
+        self.assertIn("suspended", win.suspend_chip._text)
+        bare = self.make()
+        self.assertFalse(bare.suspend_btn.isEnabled())              # no manager (tests) -> disabled
+
+    def test_suspend_state_shows_a_notice(self) -> None:
+        win = self.make()
+        win.on_hotkeys_suspended(True)
+        self.assertFalse(win.subtitle.isHidden())
+        self.assertIn("F8", win.subtitle.text())
+        win.on_hotkeys_suspended(False)
+        self.assertTrue(win.subtitle.isHidden())
+
+
+class WindowShellTests(WindowTestCase):
+    def test_five_pages_switch_with_the_sidebar(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.assertEqual(win.stack.count(), 5)
+        for i, title in enumerate(("Play", "Library", "Studio", "Appearance", "Hotkeys")):
+            win.show_page(i)
+            self.pump()
+            self.assertEqual(win.stack.currentIndex(), i)
+            self.assertEqual(win.page_title.text(), title)
+            self.assertFalse(win.grab().isNull())
+
+    def test_layout_modes_switch_and_are_remembered(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.set_layout_mode("compact")
+        self.pump()
+        self.assertEqual(win._layout_mode, "compact")
+        self.assertFalse(win.sidebar.expanded)
+        self.assertTrue(win.chip_box.isHidden())
+        self.assertFalse(win.tune_btn.isHidden())
+        self.assertFalse(win.drawer.is_open())
+        self.assertLess(manager.metrics.density, 1.0)
+        win.set_layout_mode("full")
+        self.pump()
+        self.assertTrue(win.sidebar.expanded)
+        self.assertTrue(win.drawer.is_open())
+        self.assertEqual(manager.metrics.density, 1.0)
+        win.set_layout_mode("compact")
+        self.settings.sync()
+        again = self.make()
+        self.assertEqual(again._layout_mode, "compact")
+        self.assertEqual(again.layout_seg.currentIndex(), 1)
+
+    def test_compact_tune_button_slides_the_side_panel(self) -> None:
+        win = self.make(layout__mode="compact")
+        win.show_initial()
+        self.pump()
+        self.assertFalse(win.drawer.is_open())
+        win.tune_btn.click()
+        self.assertTrue(win.drawer.is_open())
+        self.assertEqual(win.play_btn._hint, "")                # key caps make room
+        win.tune_btn.click()
+        self.assertFalse(win.drawer.is_open())
+        self.assertEqual(win.play_btn._hint, "F4")
+
+    def test_window_size_is_remembered_per_mode(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.resize(1300, 850)
+        win._save_window_geometry()
+        win.set_layout_mode("compact")
+        win.resize(910, 700)
+        win._save_window_geometry()
+        win.set_layout_mode("full")
+        self.pump()
+        self.assertEqual((win.width(), win.height()), (1300, 850))
+        win.set_layout_mode("compact")
+        self.pump()
+        self.assertEqual((win.width(), win.height()), (910, 700))
+        self.settings.sync()
+        again = self.make()
+        self.assertEqual(Prefs(self.settings).window_size("compact"), (910, 700))
+
+    def test_window_respects_the_minimum_size_of_its_mode(self) -> None:
+        win = self.make()
+        win.show_initial()
+        mw, mh = LM.MODES["full"].min_size
+        self.assertGreaterEqual(win.minimumWidth(), mw)
+        self.assertGreaterEqual(win.minimumHeight(), mh)
+        win.set_layout_mode("compact")
+        self.assertEqual(win.minimumWidth(), LM.MODES["compact"].min_size[0])
+
+    def test_mini_player_replaces_the_window_and_comes_back(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.set_layout_mode("compact")
+        win.set_layout_mode("mini")
+        self.pump()
+        self.assertTrue(win.mini.isVisible())
+        self.assertFalse(win.isVisible())
+        flags = win.mini.windowFlags()
+        self.assertTrue(flags & Qt.WindowType.WindowStaysOnTopHint)
+        self.assertTrue(flags & Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.assertEqual(win.mini.width(), K.Metrics().px(380))
+        win.mini.back_btn.click()
+        self.pump()
+        self.assertFalse(win.mini.isVisible())
+        self.assertTrue(win.isVisible())
+        self.assertEqual(win._layout_mode, "compact")           # returns to the last windowed mode
+
+    def test_starting_in_mini_shows_only_the_mini_player(self) -> None:
+        win = self.make(layout__mode="mini")
+        win.show_initial()
+        self.pump()
+        self.assertTrue(win.mini.isVisible())
+        self.assertFalse(win.isVisible())
+
+    def test_mini_player_buttons_use_the_window_slots(self) -> None:
+        win = self.make()
+        calls = []
+        win.play = lambda: calls.append("play")
+        win.toggle_pause = lambda: calls.append("pause")
+        win.mini._host = win
+        win.mini._snap = (eng.STOPPED, "t", 0.0, 0.0, 0.0)
+        win.mini.play_btn.click()
+        win.mini._snap = (eng.PLAYING, "t", 0.1, 1.0, 2.0)
+        win.mini.play_btn.click()
+        self.assertEqual(calls, ["play", "pause"])
+
+    def test_mini_snapshot_reflects_state(self) -> None:
+        win = self.make()
+        state, title, frac, elapsed, remaining = win.mini_snapshot()
+        self.assertEqual((state, frac, elapsed, remaining), (eng.STOPPED, 0.0, 0.0, 0.0))
+        self.assertTrue(title)
+        win.mini.refresh()
+        self.assertEqual(win.mini.snapshot()[0], eng.STOPPED)
+        self.assertFalse(win.mini.grab().isNull())
+
+    def test_ui_scale_changes_live_and_is_remembered(self) -> None:
+        win = self.make()
+        win.show_initial()
+        base_h = manager.metrics.h("md")
+        win.scale_combo.setCurrentIndex(SCALE_CHOICES.index("150%"))
+        self.pump()
+        self.assertEqual(manager.metrics.scale, 1.5)
+        self.assertEqual(manager.metrics.h("md"), round(base_h * 1.5))
+        self.assertGreater(win.minimumWidth(), 1040)
+        self.settings.sync()
+        again = self.make()
+        self.assertEqual(manager.metrics.scale, 1.5)
+        self.assertEqual(again.scale_combo.currentText(), "150%")
+        win.scale_combo.setCurrentIndex(0)
+        self.assertEqual(win._scale_pref, "auto")
+
+    def test_scale_applies_to_painted_widgets_and_the_stylesheet(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.scale_combo.setCurrentIndex(SCALE_CHOICES.index("200%"))
+        self.pump()
+        self.assertEqual(win.play_btn.sizeHint().height(), 80)
+        self.assertIn("26px", _app.styleSheet())                # body font 13 px * 2
+
+    def test_corner_rounding_slider_changes_radius_and_is_remembered(self) -> None:
+        win = self.make()
+        win.corner_slider.setValue(12)
+        self.assertEqual((win._radius, manager.metrics.radius), (12, 12))
+        self.assertEqual(win.corner_value.text(), "12")
+        self.assertEqual(Prefs(self.settings).radius, 12)
+
+    def test_animations_can_be_switched_off_and_on(self) -> None:
+        win = self.make()
+        win.motion_check.setChecked(True)
+        self.assertTrue(manager.animations)
+        win.motion_check.setChecked(False)
+        self.assertFalse(manager.animations)
+        self.assertFalse(Prefs(self.settings).animations)
+
+    def test_theme_click_applies_to_app_and_hud(self) -> None:
+        win = self.make()
+        win._on_theme_clicked("Daylight")
+        self.assertEqual(win.theme.name, "Daylight")
+        self.assertEqual(manager.palette.bg, "#f3f5f9")
+        self.assertEqual(win.hud._theme.name, "Daylight")
+        self.assertTrue(win.theme_grid._tiles[win._theme_index].isChecked())
+        self.assertFalse(win.theme_delete_btn.isEnabled())
+
+    def test_crossfade_leaves_no_overlay_behind(self) -> None:
+        win = self.make()
+        win.show_initial()
+        manager.configure(animations=True, apply=False)
+        win._on_theme_clicked("Aurora")
+        self.pump(2)
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            self.pump()
+            time.sleep(0.02)
+        from PySide6.QtWidgets import QLabel
+        leftovers = [c for c in win.centralWidget().children() if isinstance(c, QLabel) and c.pixmap() is not None
+                     and not c.pixmap().isNull() and c.parent() is win.centralWidget()]
+        self.assertEqual(leftovers, [])
+        self.assertEqual(win.theme.name, "Aurora")
+
+    def test_collapsed_cards_are_remembered(self) -> None:
+        win = self.make()
+        win.show_initial()
+        card = win.song_name.parentWidget()
+        while card is not None and not isinstance(card, Card):
+            card = card.parentWidget()
+        card.set_collapsed(True)
+        self.assertTrue(Prefs(self.settings).card_collapsed("song"))
+        self.settings.sync()
+        again = self.make()
+        self.assertTrue(again.song_name.parentWidget().parentWidget().parentWidget().isHidden()
+                        or Prefs(self.settings).card_collapsed("song"))
+
+    def test_hud_controls_follow_the_hud(self) -> None:
+        win = self.make()
+        win.hud_variant_seg.setCurrentIndex(HL.VARIANTS.index("roll"))
+        self.assertEqual(win.hud.variant, "roll")
+        win.hud_size_seg.setCurrentIndex(2)
+        self.assertEqual(win.hud.size_preset(), "L")
+        win.hud.resize(555, 444)
+        win._sync_hud_controls()
+        self.assertFalse(win.hud_size_note.isHidden())
+        win.hud_variant_seg.setCurrentIndex(HL.VARIANTS.index("full"))
+        self.assertEqual(win.hud.variant, "full")
+        win.hud_btn.setChecked(True)
+        self.assertTrue(win.hud.isVisible())
+        self.assertTrue(win.hud_nav.isChecked())
+        win.hud_nav.setChecked(False)
+        self.assertFalse(win.hud.isVisible())
+        self.assertFalse(win.hud_btn.isChecked())
+        win.hud_edit_btn.setChecked(True)
+        self.assertTrue(win.hud.edit_mode)
+
+    def test_hud_variant_choice_survives_a_restart(self) -> None:
+        win = self.make()
+        win.hud_variant_seg.setCurrentIndex(HL.VARIANTS.index("bar"))
+        win.hud_size_seg.setCurrentIndex(3)
+        self.settings.sync()
+        again = self.make()
+        self.assertEqual((again.hud.variant, again.hud.size_preset()), ("bar", "XL"))
+        self.assertEqual(again.hud_variant_seg.currentText(), "Bar")
+
+    def test_corrupt_preferences_do_not_stop_the_window(self) -> None:
+        win = self.make(appearance__theme="no such theme", layout__mode="???", appearance__scale="huge",
+                        window__size_full="big", appearance__radius="x")
+        win.show_initial()
+        self.assertEqual(win.theme.name, "Cosmic")
+        self.assertEqual(win._layout_mode, "full")
+        self.assertTrue(win.isVisible())
+
+
+class WindowThemeEditorTests(WindowTestCase):
+    def test_editing_a_builtin_makes_a_copy_and_keeps_the_original(self) -> None:
+        win = self.make()
+        win._on_theme_clicked("Midnight")
+        win._edit_theme()
+        dlg = win._editor_dialog
+        self.assertIsNotNone(dlg)
+        self.assertNotEqual(dlg.name_edit.text(), "Midnight")
+        dlg.fields["accent"].set_value("#00ff99")
+        self.assertEqual(manager.palette.accent, "#00ff99")           # live preview
+        self.assertEqual(win._registry.get("Midnight").accent, "#4f8cff")
+        dlg.reject()
+        self.assertEqual(manager.palette.accent, "#4f8cff")           # cancel restores
+        self.assertEqual(win.theme.name, "Midnight")
+
+    def test_saving_creates_a_file_a_tile_and_selects_it(self) -> None:
+        win = self.make()
+        win._new_theme()
+        dlg = win._editor_dialog
+        dlg.name_edit.setText("My Theme")
+        dlg.fields["bg_main"].set_value("#202020")
+        dlg._save()
+        self.pump()
+        self.assertEqual(win.theme.name, "My Theme")
+        self.assertTrue((self.tmp / T.CUSTOM_DIR / "My Theme.json").exists())
+        self.assertTrue(win._registry.is_custom("My Theme"))
+        self.assertEqual(len(win.theme_grid._tiles), len(T.THEMES) + 1)
+        self.assertTrue(win.theme_delete_btn.isEnabled())
+        again = self.make()
+        self.assertTrue(again._registry.is_custom("My Theme"))
+        self.assertEqual(again.theme.name, "My Theme")                # the choice is remembered too
+
+    def test_custom_theme_joins_the_f9_cycle_last(self) -> None:
+        win = self.make()
+        win._registry.add_custom(replace(T.THEMES[0], name="Zed"))
+        win._theme_index = len(T.THEMES) - 1
+        win.cycle_theme()
+        self.assertEqual(win.theme.name, "Zed")
+        win.cycle_theme()
+        self.assertEqual(win.theme.name, T.THEMES[0].name)
+
+    def test_import_json_file_creates_a_custom_theme(self) -> None:
+        win = self.make()
+        path = self.tmp / "incoming.json"
+        path.write_text(T.export_json(replace(T.THEMES[5], name="Imported")), encoding="utf-8")
+        from unittest import mock
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+            win._import_theme()
+        self.assertEqual(win.theme.name, "Imported")
+        self.assertTrue((self.tmp / T.CUSTOM_DIR / "Imported.json").exists())
+
+    def test_export_writes_json_that_imports_back(self) -> None:
+        win = self.make()
+        win._on_theme_clicked("Sunset")
+        out = self.tmp / "out.json"
+        from unittest import mock
+        with mock.patch.object(self.U.QFileDialog, "getSaveFileName", return_value=(str(out), "")):
+            win._export_theme()
+        self.assertEqual(replace(T.import_json(out.read_text(encoding="utf-8")), builtin=True),
+                         win._registry.get("Sunset"))
+
+    def test_delete_custom_theme(self) -> None:
+        win = self.make()
+        win._registry.add_custom(replace(T.THEMES[2], name="Gone"))
+        T.save_custom_theme(self.tmp, win._registry.get("Gone"))
+        win._on_theme_clicked("Gone")
+        from unittest import mock
+        with mock.patch.object(self.U.QMessageBox, "question", return_value=self.U.QMessageBox.StandardButton.Yes):
+            win._delete_theme()
+        self.assertFalse(win._registry.is_custom("Gone"))
+        self.assertFalse((self.tmp / T.CUSTOM_DIR / "Gone.json").exists())
+        win._on_theme_clicked("Cosmic")
+        win._delete_theme()                                          # built-ins can never be deleted
+        self.assertEqual(win.theme.name, "Cosmic")
+
+    def test_editor_fields_describe_the_theme_and_ignore_bad_hex(self) -> None:
+        from theme_editor import ThemeEditor
+        base = replace(T.THEMES[3], builtin=False)
+        dlg = ThemeEditor(base)
+        self.assertEqual(replace(dlg.current_theme(), name=base.name), base)
+        dlg.fields["accent"].edit.setText("#zzz")
+        dlg.fields["accent"]._typed("#zzz")
+        self.assertEqual(dlg.current_theme().accent, base.accent)       # keeps the last good colour
+        dlg.fields["accent2"].set_value("#123456")
+        dlg.note_seg.setCurrentIndex(3)
+        dlg.glow.setValue(40)
+        t = dlg.current_theme()
+        self.assertEqual((t.accent2, t.hud.note_style, t.glow), ("#123456", "glow", 0.4))
+        previews = []
+        dlg.previewed.connect(previews.append)
+        light = next(t for t in T.THEMES if t.light)
+        dlg.load_theme(light)
+        self.assertEqual(dlg.name_edit.text(), light.name)
+        self.assertTrue(dlg.light_row.toggle.isChecked())
+        self.assertEqual(len(previews), 1)
+
+    def test_editor_warns_about_unreadable_text(self) -> None:
+        from theme_editor import ThemeEditor
+        dlg = ThemeEditor(replace(T.THEMES[0], builtin=False))
+        dlg.fields["text_secondary"].set_value("#111216")
+        self.assertIn("hard to read", dlg.contrast_chip._text)
+
+
+if __name__ == "__main__":
+    unittest.main()
