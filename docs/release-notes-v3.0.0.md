@@ -41,17 +41,16 @@ use the portable zip instead.
 * **Check for updates** in the About card opens this page. No telemetry, no network on startup,
   no self-update.
 
-## Measured on the build machine (Windows 11 x64)
+## Checks
 
-* `AutoPianoStudio.exe --selftest` on the packaged one-file build: **exit 0**, frozen build, all checks
-  passed (data folder, song round trip, sheet/project/pack/MIDI export, key press/release, six bundled
-  demos, demo install, offscreen window, diagnostics).
-* `AutoPianoStudio.exe --version`: **~2.2 s** per launch (one-file unpack + start). The portable folder takes **~1.0 s**.
-* The portable build's `--selftest`: **exit 0** in 7.7 s; its folder is 141 MiB before zipping.
-* These are the files GitHub Actions built with Python 3.13 and PyInstaller 6.22.3. Both passed
-  `--selftest` before upload. `SHA256SUMS.txt` lists their SHA-256:
-  `AutoPianoStudio.exe` 47b1ff68…f06c, `AutoPianoStudio-portable.zip` 3d7cdea6…657e.
+* The attached files are the GitHub Actions build (Windows Server 2025, Python 3.13, PyInstaller 6.22.3).
+  Both passed `--selftest` (exit 0) before upload: data folder, song round trip, sheet/project/pack/MIDI
+  export, key press/release, six bundled demos, demo install, offscreen window, diagnostics.
+* `SHA256SUMS.txt` lists their SHA-256: `AutoPianoStudio.exe` 47b1ff68…f06c,
+  `AutoPianoStudio-portable.zip` 3d7cdea6…657e.
 * Test suite: see the CI badge. It runs on Python 3.12 and 3.13 from a checkout with no personal songs.
+* Local timings on the development machine (Python 3.12 build, **not** these files): `--version` ~2.2 s
+  for the one-file build and ~1.0 s for the portable folder.
 * **Still to do on a clean PC:** the cold/warm launch numbers and a 30-60 s demo GIF; the checklist is in
   `docs/RELEASE.md`. The exe is unsigned, so expect SmartScreen's *More info > Run anyway* once.
 
@@ -63,4 +62,3 @@ use the portable zip instead.
   too if the game runs elevated; it never elevates itself.
 * Exclusive fullscreen hides the HUD (use windowed or borderless).
 * Unsigned and no auto-update, on purpose: no certificate, no silent update channel.
-

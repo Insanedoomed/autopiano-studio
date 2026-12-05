@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write          # needed to attach the built files to a tag's release
+  contents: read           # the build job asks for write only where it needs it
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -39,6 +39,8 @@ jobs:
     needs: test
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write      # attach the built files to a tag's release
     steps:
       - uses: actions/checkout@v4
         with:
