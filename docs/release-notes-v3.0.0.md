@@ -9,8 +9,8 @@ play.
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio.exe` | 59,077,361 bytes (56.3 MiB) | One file. Double-click it. |
-| `AutoPianoStudio-portable.zip` | 59,180,803 bytes (56.4 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
+| `AutoPianoStudio.exe` | 60,518,874 bytes (57.7 MiB) | One file. Double-click it. |
+| `AutoPianoStudio-portable.zip` | 62,412,353 bytes (59.5 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
 | `SHA256SUMS.txt` | - | SHA-256 of both files. |
 
 Windows 10 / 11, 64-bit. **No Python, no installer, no administrator rights, no internet connection.**
@@ -48,10 +48,12 @@ use the portable zip instead.
   demos, demo install, offscreen window, diagnostics).
 * `AutoPianoStudio.exe --version`: **~2.2 s** per launch (one-file unpack + start). The portable folder takes **~1.0 s**.
 * The portable build's `--selftest`: **exit 0** in 7.7 s; its folder is 141 MiB before zipping.
-* Built with Python 3.12.10 and PyInstaller 6.22.3 on this machine; CI rebuilds the same specs with Python 3.13 for the attached files. **The sizes and SHA-256 above come from the local build, so replace them (and `SHA256SUMS.txt`) with the CI files' values if they differ before publishing.**
+* These are the files GitHub Actions built with Python 3.13 and PyInstaller 6.22.3. Both passed
+  `--selftest` before upload. `SHA256SUMS.txt` lists their SHA-256:
+  `AutoPianoStudio.exe` 47b1ff68…f06c, `AutoPianoStudio-portable.zip` 3d7cdea6…657e.
 * Test suite: see the CI badge. It runs on Python 3.12 and 3.13 from a checkout with no personal songs.
-* **Not measured here:** a clean-PC cold/warm launch and the 30-60 s demo GIF. Follow the checklist in
-  `docs/RELEASE.md` before publishing, or treat this release as a draft until you have.
+* **Still to do on a clean PC:** the cold/warm launch numbers and a 30-60 s demo GIF; the checklist is in
+  `docs/RELEASE.md`. The exe is unsigned, so expect SmartScreen's *More info > Run anyway* once.
 
 ## Known limitations
 
@@ -61,3 +63,4 @@ use the portable zip instead.
   too if the game runs elevated; it never elevates itself.
 * Exclusive fullscreen hides the HUD (use windowed or borderless).
 * Unsigned and no auto-update, on purpose: no certificate, no silent update channel.
+

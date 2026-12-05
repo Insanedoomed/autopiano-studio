@@ -1,29 +1,29 @@
 # Publishing a release
 
-Everything here is done by the maintainer; the repository and this document prepare it.
+The repository is live at <https://github.com/Insanedoomed/autopiano-studio>, `main` is pushed and
+tagged `v3.0.0`, and CI built the release. It is left as a **draft**: publishing it is the one step
+that cannot be undone, so it is a human decision.
 
-## 1. One-time: create the repository
+## 1. The repository and the version
 
-You need an **empty** public repository (no README, no license - this checkout has them).
-Copy its URL, then in the project folder:
+`version.py` is the single source: `--version`, the About card, the .exe's Windows version resource
+(the specs write `build/version_info.txt`) and the docs all use it. Bump `__version__` there for a new
+release, and make sure `REPO_SLUG` still points at the right repository - it powers *Check for updates*.
+
+For a fresh fork, use its URL instead:
 
 ```bash
-git remote add origin https://github.com/Insanedoomed/autopiano-studio.git
+git remote add origin https://github.com/<you>/<repo>.git
 git push -u origin main
 ```
 
-Before the first push, change the placeholder owner in the links so *Check for updates* points at your
-release page:
-
-* `version.py`: `REPO_SLUG = "Insanedoomed/autopiano-studio"` (the app builds `RELEASES_URL` from it);
-* `README.md`, `INSTALL.md`, `.github/ISSUE_TEMPLATE/config.yml`: `Insanedoomed/autopiano-studio`.
-
-Bump `__version__` in `version.py` for a new release: `--version`, the About card and the .exe's
-Windows version resource are all generated from it (the specs write `build/version_info.txt`).
+and replace `Insanedoomed/autopiano-studio` in `version.py`, `README.md`, `INSTALL.md`,
+`docs/release-notes-v3.0.0.md` and `.github/ISSUE_TEMPLATE/config.yml`.
 
 ## 2. Build the files
 
-The CI workflow does this on a tag, but building locally first catches spec problems:
+CI does this on a tag (see the workflow's artifact list), but building locally first catches spec
+problems:
 
 ```bat
 py -3.13 -m venv .venv
