@@ -20,6 +20,10 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 The link starts the download at once; the same files are listed on the
 **[latest release](https://github.com/Insanedoomed/autopiano-studio/releases/latest)**:
 
+> **First launch:** the .exe is unsigned, so SmartScreen - and some antivirus products such as
+> Norton - may block the one-file build the first time. Choose *More info > Run anyway* / *Allow*, or
+> download `AutoPianoStudio-portable.zip`: the same app in a folder, far less likely to be flagged.
+
 | File | What it is |
 |------|------------|
 | `AutoPianoStudio.exe` | One file. Download, double-click, done. |

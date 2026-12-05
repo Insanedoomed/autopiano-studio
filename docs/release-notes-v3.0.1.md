@@ -23,9 +23,9 @@ SHA-256: `AutoPianoStudio.exe` aa6ba2f9…195e, `AutoPianoStudio-portable.zip` 5
 
 Windows 10 / 11, 64-bit. **No Python, no installer, no administrator rights, no internet connection.**
 
-The app is not code-signed, so SmartScreen says *Windows protected your PC* on the first launch:
-**More info > Run anyway**. If your antivirus flags the one-file build (it unpacks itself at launch),
-use the portable zip.
+The app is not code-signed, so Windows SmartScreen - and some antivirus products such as Norton - may
+block the one-file .exe on the first launch: choose **More info > Run anyway** / **Allow**, or use
+`AutoPianoStudio-portable.zip`, which is the same app in a folder and far less likely to be flagged.
 
 ## Checks
 
