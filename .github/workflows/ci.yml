@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # tags matter: gh release create --verify-tag needs vX.Y.Z present
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -96,8 +98,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $notes = "docs/release-notes-$tag.md"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --draft --title "Auto Piano Studio $tag" --notes-file docs/release-notes-v3.0.0.md
+            if (Test-Path $notes) {
+              gh release create "$tag" --draft --verify-tag --title "Auto Piano Studio $tag" --notes-file $notes
+            } else {
+              gh release create "$tag" --draft --verify-tag --title "Auto Piano Studio $tag" --generate-notes
+            }
+            if ($LASTEXITCODE -ne 0) { Write-Error "could not create the release for $tag"; exit 1 }
           }
-          gh release upload $tag dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip SHA256SUMS.txt --clobber
+          $actual = gh release view "$tag" --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $tag) {
+            Write-Error "the release is attached to '$actual', not '$tag'"; exit 1
+          }
+          gh release upload "$tag" dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip SHA256SUMS.txt --clobber
+          if ($LASTEXITCODE -ne 0) { Write-Error "could not upload the release files"; exit 1 }
