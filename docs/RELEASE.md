@@ -18,7 +18,8 @@ release page:
 * `version.py`: `REPO_SLUG = "<you>/<repo>"` (the app builds `RELEASES_URL` from it);
 * `README.md`, `INSTALL.md`, `.github/ISSUE_TEMPLATE/config.yml`: `your-name/autopiano-studio`.
 
-Also check `version.py` (`__version__ = "3.0.0"`) and `version_info.txt` (`3, 0, 0, 0`) agree.
+Bump `__version__` in `version.py` for a new release: `--version`, the About card and the .exe's
+Windows version resource are all generated from it (the specs write `build/version_info.txt`).
 
 ## 2. Build the files
 

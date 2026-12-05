@@ -9,9 +9,16 @@ as ``demos/``; ``paths.demo_dir()`` finds them in the onefile unpack folder
 (``sys._MEIPASS``) and ``install_demos`` copies them into the data folder once.
 """
 
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
+sys.path.insert(0, str(ROOT))
+import version                                    # noqa: E402  (the one version source)
+
+VERSION_FILE = ROOT / "build" / "version_info.txt"
+VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+VERSION_FILE.write_text(version.win_version_info(), encoding="utf-8")
 
 a = Analysis(
     [str(ROOT / "main.py")],
@@ -48,5 +55,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ROOT / "assets" / "AutoPianoStudio.ico"),
-    version=str(ROOT / "version_info.txt"),
+    version=str(VERSION_FILE),
 )

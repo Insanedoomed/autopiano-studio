@@ -46,6 +46,7 @@ class Safety:
         self.last_reason = ""
         self.folder: Path | None = None
         self._crash_hook: Any = None
+        self._qt_attached = False
         self.hotkey_restarts = 0
 
     # ---- data folder / log -------------------------------------------------
@@ -186,6 +187,16 @@ class Safety:
         return "\n".join(lines)
 
     # ---- global hooks ------------------------------------------------------
+
+    def attach_qt(self, app: Any) -> None:
+        """Release the keys when Qt quits (tray Quit, ``app.quit()``, a session end)."""
+        if app is None or self._qt_attached:
+            return
+        try:
+            app.aboutToQuit.connect(lambda: self.release_all("qt quit"))
+            self._qt_attached = True
+        except Exception:                         # a test double without the signal
+            pass
 
     def install(self) -> None:
         """Install ``atexit`` and both exception hooks once (idempotent)."""

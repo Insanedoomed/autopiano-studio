@@ -274,7 +274,7 @@ class _Brand(QWidget, _StyledMixin):
             p.setFont(manager.font("caption"))
             p.setPen(qc(pal.dim, reveal))
             p.drawText(QRectF(x, self.height() / 2 + m.px(4), self.width() - x, self.height() / 2),
-                       Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "Studio v2")
+                       Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "Studio 3.0")
         p.end()
 
 

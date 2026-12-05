@@ -691,6 +691,7 @@ class Phase3Mixin:
             return
         if hotkeys.is_alive():
             return
+        safety.release_all("hotkey thread")      # no hotkey can stop the run any more
         if self._hotkey_restarts >= 1:
             self._hotkey_watch.stop()
             self._set_hotkey_banner("Hotkeys stopped: restart the app, or start it with --safe-mode")

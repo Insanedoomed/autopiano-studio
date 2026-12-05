@@ -144,6 +144,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._active_game = ""
         self._started_at = time.time()
         safety.configure(self._folder)
+        safety.shared().attach_qt(QApplication.instance())
         safety.register_input(engine.backend)      # every exit path can release its keys
 
         hud.restore_geometry(settings)
@@ -1249,23 +1250,47 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._set_diag(f"Opened {self._folder}" if ok else f"Could not open {self._folder}")
         return ok
 
+    def _demo_source(self) -> tuple[str, Path] | None:
+        """The bundled demo (never a random song from the user's folder)."""
+        folder = paths.demo_dir()
+        if folder is not None:
+            demos = sorted(folder.glob("Demo *.txt"))
+            if demos:
+                return demos[0].stem, demos[0]
+        names = storage.list_songs(self._folder)
+        if names:
+            return names[0], storage.song_path(self._folder, names[0])
+        return None
+
     def start_demo(self) -> bool:
         """Play the demo through the speakers: **Preview only**, never a key."""
-        names = storage.list_songs(self._folder)
-        if not names:
+        source = self._demo_source()
+        if source is None:
             self._set_diag("No songs yet: import one, or drop a .txt onto the window.")
             return False
+        name, path = source
+        try:
+            song = storage.read_song(path)
+        except OSError as exc:
+            self._set_diag(f"Could not read the demo ({path.name}): {exc}")
+            return False
+        self._loaded_filename = path.name if path.parent == self._folder else ""
+        self.category_combo.setEditText(cat.normalize_category(song.category))
+        self.editor.replace_text(song.sheet)
+        self.song_name.setText(name)
+        self.current_song.setText(name)
+        self._apply_song_settings(song)
+        self._recalc_stats()
         if self._audio is None or self._switch is None:
             self._set_diag("The demo needs the audio output; the rest of the app still works.")
             return False
-        self._load_name(names[0])
         if not self.preview_check.isChecked():
             self.preview_check.setChecked(True)
         if not self.preview_check.isChecked():
             self._set_diag("Preview could not start, so no keys were sent.")
             return False
         self.play()
-        self._set_diag(f"Playing the demo '{names[0]}' through the speakers (no keys are sent)")
+        self._set_diag(f"Playing the demo '{name}' through the speakers (no keys are sent)")
         return True
 
     def copy_diagnostics(self) -> str:

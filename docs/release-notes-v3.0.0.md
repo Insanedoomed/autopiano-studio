@@ -9,8 +9,8 @@ play.
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio.exe` | 59,075,279 bytes (56.3 MiB) | One file. Double-click it. |
-| `AutoPianoStudio-portable.zip` | 59,176,626 bytes (56.4 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
+| `AutoPianoStudio.exe` | 59,075,712 bytes (56.3 MiB) | One file. Double-click it. |
+| `AutoPianoStudio-portable.zip` | 59,179,582 bytes (56.4 MiB) | The same app as a folder: starts faster, friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
 | `SHA256SUMS.txt` | - | SHA-256 of both files. |
 
 Windows 10 / 11, 64-bit. **No Python, no installer, no administrator rights, no internet connection.**
@@ -48,7 +48,7 @@ use the portable zip instead.
   demos, demo install, offscreen window, diagnostics).
 * `AutoPianoStudio.exe --version`: **~2.2 s** per launch (one-file unpack + start). The portable folder takes **~1.0 s**.
 * The portable build's `--selftest`: **exit 0** in 7.7 s; its folder is 141 MiB before zipping.
-* Built with Python 3.12.10 and PyInstaller 6.22.3 on this machine; CI rebuilds the same specs with Python 3.13 for the attached files.
+* Built with Python 3.12.10 and PyInstaller 6.22.3 on this machine; CI rebuilds the same specs with Python 3.13 for the attached files. **The sizes and SHA-256 above come from the local build, so replace them (and `SHA256SUMS.txt`) with the CI files' values if they differ before publishing.**
 * Test suite: see the CI badge. It runs on Python 3.12 and 3.13 from a checkout with no personal songs.
 * **Not measured here:** a clean-PC cold/warm launch and the 30-60 s demo GIF. Follow the checklist in
   `docs/RELEASE.md` before publishing, or treat this release as a draft until you have.

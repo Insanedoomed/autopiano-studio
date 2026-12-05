@@ -46,6 +46,16 @@ def main() -> int:
     win.show()
     app.processEvents()
     win._load_name("Demo Waltz")          # song names are file stems
+    # A public-domain melody makes the editor look like real use (Ode to Joy, 1824).
+    win.editor.replace_text(
+        "[ee] [ff] [gg] [ff] [ee] [dd] [cc] [dd] [ee] [ee] [dd] [dd]\n"
+        "[ee] [ff] [gg] [ff] [ee] [dd] [cc] [dd] [ee] [dd] [cc] [cc]\n"
+        "[dd] [ee] [ff] [dd] [ee] [ff] [gg] [ff] [ee] [dd] [cc] [dd] [ee] [dd] [cc] [cc]\n"
+        "[ee] [ff] [gg] [ff] [ee] [dd] [cc] [dd] [ee] [dd] [cc] [cc]")
+    win.song_name.setText("Ode to Joy")
+    win.current_song.setText("Ode to Joy")
+    win._set_diag("Loaded Ode to Joy (new format)")
+    win._recalc_stats()
     app.processEvents()
 
     out = ROOT / "docs"

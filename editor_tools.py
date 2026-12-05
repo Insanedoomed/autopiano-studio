@@ -322,19 +322,8 @@ class SheetEditor(QPlainTextEdit):
         self._sel_play = []
         self._apply_selections()
 
-    # ---- context menu ---------------------------------------------------------------
-
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
-        menu = self.createStandardContextMenu()
-        menu.addSeparator()
-        has_sel = self.selection_range()[0] != self.selection_range()[1]
-        menu.addAction("Play from cursor", lambda: self.playRequested.emit("cursor"))
-        sel = menu.addAction("Play selection", lambda: self.playRequested.emit("selection"))
-        loop = menu.addAction("Loop selection (A\u2013B)", lambda: self.playRequested.emit("loop"))
-        sel.setEnabled(has_sel)
-        loop.setEnabled(has_sel)
-        menu.exec(event.globalPos())
-        menu.deleteLater()
+    # The context menu is built by the window (``ui.MainWindow._editor_menu``), which sets
+    # ``CustomContextMenu`` on every editor; it knows the song-level Save/Export actions.
 
 
 class FindBar(QWidget):

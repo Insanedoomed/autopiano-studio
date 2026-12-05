@@ -571,6 +571,16 @@ class WindowSaveExportTests(WindowCase):
         self.assertEqual(self.backend.log, [])
         self.assertIn("audio output", win.diag.text())
 
+    def test_the_demo_loads_a_bundled_demo_not_a_user_song(self) -> None:
+        # A user song that sorts first must not become "the demo".
+        (self.tmp / "AAA My Song.txt").write_text(
+            "200\r\nGeneral\r\nNone\r\n---MUSIC---\r\nc d e f", encoding="utf-8")
+        win = self.make()
+        self.assertFalse(win.start_demo())                  # no audio in the tests
+        self.assertTrue(win.song_name.text().startswith("Demo "), win.song_name.text())
+        self.assertIn("[ceg]", win.editor.toPlainText())
+        self.assertEqual(win._loaded_filename, "")          # Save asks for a name, as a copy
+
 
 # --------------------------------------------------------------------------
 # Welcome
@@ -684,6 +694,13 @@ class HotkeyWatchdogTests(WindowCase):
         win._hotkey_watch_tick()
         self.assertIn("safe-mode", win.diag.text())
         self.assertIn("safe-mode", win.subtitle.text())
+
+    def test_a_dead_thread_releases_the_keys_first(self) -> None:
+        win = self.make()
+        win._hotkeys = _StubHotkeys(True)          # is_alive() is False: the thread died
+        safety.shared().last_reason = ""
+        win._hotkey_watch_tick()
+        self.assertEqual(safety.shared().last_reason, "hotkey thread")
 
     def test_safe_mode_banner_wins_over_the_subtitle(self) -> None:
         win = self.make()
@@ -842,6 +859,31 @@ class ExitPathTests(WindowCase):
         self.assertEqual(self.backend._down, set())
         self.assertEqual(safety.shared().last_reason, "panic")
 
+    def test_the_watchdog_releases_keys_when_the_player_stalls(self) -> None:
+        win = self.make()
+        with mock.patch.object(eng.Engine, "state", new=eng.PLAYING), \
+                mock.patch.object(self.engine, "heartbeat_age", return_value=10_000.0), \
+                mock.patch.object(self.engine, "force_reset") as reset:
+            win._watchdog_tick()
+        reset.assert_called_once()
+        self.assertEqual(safety.shared().last_reason, "watchdog")
+
+    def test_the_watchdog_leaves_a_healthy_run_alone(self) -> None:
+        win = self.make()
+        with mock.patch.object(eng.Engine, "state", new=eng.PLAYING), \
+                mock.patch.object(self.engine, "heartbeat_age", return_value=0.1), \
+                mock.patch.object(self.engine, "force_reset") as reset, \
+                mock.patch.object(safety, "release_all") as release:
+            win._watchdog_tick()
+        reset.assert_not_called()
+        release.assert_not_called()
+
+    def test_qt_quit_releases_every_key(self) -> None:
+        win = self.make()
+        self.assertIsNotNone(win)
+        QApplication.instance().aboutToQuit.emit()
+        self.assertEqual(safety.shared().last_reason, "qt quit")
+
     def test_100_start_stop_panic_cycles_leave_nothing_held(self) -> None:
         win = self.make()
         settings = eng.PlaySettings(delay_ms=15, humanize_on=False, fatigue_on=False,
@@ -890,6 +932,16 @@ class DiagnosticsAndArgsTests(unittest.TestCase):
 
     def test_version_flag_prints_and_exits_zero(self) -> None:
         self.assertEqual(M.main(["--version"]), 0)
+
+    def test_the_exe_version_resource_comes_from_version_py(self) -> None:
+        text = version.win_version_info()
+        major, minor, patch = version.version_tuple()[:3]
+        self.assertIn(f"filevers=({major}, {minor}, {patch}, 0)", text)
+        self.assertIn(f"'{version.__version__}'", text)
+        for spec in ("AutoPianoStudio.spec", "AutoPianoStudio-portable.spec"):
+            source = (REPO / spec).read_text(encoding="utf-8")
+            self.assertIn("version.win_version_info()", source)
+            self.assertIn("VERSION_FILE", source)
 
     def test_elevated_hint_is_pure_and_names_the_fix(self) -> None:
         self.assertIn("administrator", focus_guard.elevated_hint(False, True) or "")
