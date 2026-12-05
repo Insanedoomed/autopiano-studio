@@ -1,0 +1,277 @@
+# Auto Piano Studio
+
+A Windows auto-piano player for games and virtual pianos: write or import a sheet, pick the game
+window, press **Play**. Python + PySide6, Win32 `SendInput` scan codes, global hotkeys, a HUD overlay,
+a preview synth, 27 themes, a library with setlists and version history, MIDI import and an editor.
+
+[![CI](https://github.com/your-name/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/your-name/autopiano-studio/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/your-name/autopiano-studio)](https://github.com/your-name/autopiano-studio/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
+
+## Download and run (no Python needed)
+
+Grab the latest from **[Releases](https://github.com/your-name/autopiano-studio/releases/latest)**:
+
+| File | What it is |
+|------|------------|
+| `AutoPianoStudio.exe` | One file. Download, double-click, done. |
+| `AutoPianoStudio-portable.zip` | The same app as a folder: starts faster and antivirus products are friendlier to it. Unzip anywhere and run `AutoPianoStudio.exe`. |
+| `SHA256SUMS.txt` | Checksums, if you want to verify the download. |
+
+Windows 10 or 11, 64-bit. No installer, no administrator rights, no internet connection, no Python.
+
+1. Download `AutoPianoStudio.exe`.
+2. If Windows marked the file as coming from the internet, right-click it > **Properties** >
+   tick **Unblock** > **OK**. (PowerShell: `Unblock-File .\AutoPianoStudio.exe`)
+3. Double-click it. SmartScreen may say *Windows protected your PC* because the app is not code-signed:
+   click **More info** > **Run anyway**. This is expected for a free unsigned app - see
+   [INSTALL.md](INSTALL.md#smartscreen-and-antivirus).
+4. A three-step welcome opens: **Open songs folder**, **Play the demo**, **Pick your game window**.
+   *Play the demo* only makes sound (Preview); it never sends a key to your own window.
+5. Press **Play** (or F4) after clicking into your game. **Stop** is F5, **Panic** is F6.
+
+![The Play page](docs/screenshot.png)
+
+## 60-second quick start
+
+1. **Open the songs folder** from the welcome (or the Song card) and drop your `.txt` sheets in.
+   Six tiny demo songs are already there.
+2. Pick a song in the **Library** (or paste a sheet into the editor) and press **Load**.
+3. Click **Pick window** on the Game card and choose your game by part of its title.
+4. Click into the game, then press **F4** (Play). A 3-2-1 count-in gives you time to switch windows.
+5. **F5** stops; **F6** (Panic) stops instantly and releases every key.
+6. **F7** shows the HUD overlay, **F9** cycles themes, **F10** moves the HUD.
+7. Press **Save a copy** before editing a song you care about; the original is never touched.
+8. Everything is stored in `%LOCALAPPDATA%\AutoPianoStudio` - the Song card opens it.
+
+## Hotkeys
+
+| Key | Action |
+|-----|--------|
+| F4 | Play |
+| F5 | Stop |
+| F3 | Pause / Resume |
+| F6 | Panic stop (stops at once and releases every key) |
+| F7 | Show / hide the HUD overlay |
+| F8 | Suspend / resume all hotkeys (F8 itself stays active) |
+| F9 | Cycle theme (all 27 themes plus your own) |
+| F10 | HUD edit mode (drag to move, drag the corner to resize) |
+
+Every hotkey can be changed on the **Hotkeys** page (press *Change*, then the new F-key). Hotkeys are
+**F1-F24 only**, because the piano plays letters and digits as notes: a letter hotkey would take that
+note from the game. Bindings are saved in `autopiano_settings.ini` and re-registered at once.
+
+If a game uses F3-F10 itself, turn on the **Safe (Ctrl+Alt+F3-F10)** preset on the Hotkeys page. It is
+opt-in and keeps its own bindings, so your F-key layout is never changed silently.
+
+## Where your files live
+
+The app keeps its data in one folder:
+
+| How you run it | Data folder |
+|----------------|-------------|
+| `AutoPianoStudio.exe` (normal) | `%LOCALAPPDATA%\AutoPianoStudio` |
+| `portable.txt` next to the .exe | the folder that holds the .exe (USB stick friendly) |
+| `set AUTOPIANO_DATA_DIR=D:\Piano` | `D:\Piano` |
+| `python main.py` from a checkout | the checkout folder, exactly as before |
+
+`%LOCALAPPDATA%` is used because Desktop, Documents and OneDrive are synced (and
+Defender's Controlled Folder Access blocks unsigned writes there). If it is not writable, the app
+falls back to `%TEMP%\AutoPianoStudio` and the About card says so. It never writes into
+`C:\Program Files`.
+
+Inside it:
+
+* the song `.txt` files (the library only lists `*.txt` directly in this folder),
+* `autopiano_settings.ini` - theme, layout, window sizes, hotkeys,
+* `autopiano_library.json` - favorites, recents, setlists index,
+* `autopiano_games.json` - your game profiles,
+* `Setlists/`, `Custom_Themes/`, `.history/` (previous versions), `Backup_Archive/`,
+* `Exports/` - the default place for exported files,
+* `autopiano.log` and `crash_log.txt` - diagnostics.
+
+Upgrading from the old source version? On first launch the app **copies** (never moves) the songs,
+settings and library it finds next to `main.py` into the new folder. If a name already exists, both are
+kept (`Name (2).txt`), and a notice offers **Open songs folder**.
+
+## Saving and exporting
+
+Everything is one click from the **Song card** and from the editor's right-click menu - there is no
+menu bar.
+
+| Action | What it does |
+|--------|--------------|
+| **Save** | Writes the editor into the song you loaded (asks before overwriting a different file). |
+| **Save a copy** | Writes a new file next to the original and keeps editing the copy. The original is never touched. |
+| **Export** | Sheet `.txt` (V1-compatible), project `.json` (every header setting and mark), song pack `.zip`, or `.mid`. |
+| **Copy** | The sheet text or the V1 header text, ready to paste into a sheet site. |
+| **New / Open / Import** | A blank song; any `.txt`/`.json`/`.zip`/`.mid`; a pack, the clipboard, or a file dropped on the window. |
+
+* Writes are atomic (temporary file, then replace) and the previous version is kept in `.history/`.
+* Overwriting asks first, and exported file names are sanitised.
+* Exporting while a song plays always uses the **saved** song, never half-typed editor text.
+* The Library can export several selected songs at once into `Exports/`.
+* Default export folder is `Exports/` in the data folder; the last folder you picked is remembered.
+* A legacy song stays byte-for-byte identical on disk until *you* save it.
+
+## Playback that cannot leave a key stuck
+
+Stop, Panic, closing the window, quitting from the tray, a normal Qt quit, `atexit`, an uncaught
+exception, a crash in a worker thread and a **stalled player thread** all release every held key.
+
+* A watchdog notices when the player thread stops advancing and lets go of the keys. Its timeout is at
+  least twice the longest chord, so a slow, deliberate passage is never cut.
+* An uncaught exception writes a readable `crash_log.txt` (version, system, traceback, last lines of
+  `autopiano.log`) and releases the keys before the window closes.
+* **About and help > Copy diagnostics** puts the version, the data folder, the song count, the release
+  count and the last crash on the clipboard for a bug report.
+* If the global hotkey thread dies, it is restarted once and a banner says what happened.
+* `AutoPianoStudio.exe --safe-mode` always opens with no hotkeys and no tray, so a hotkey conflict can
+  never lock you out.
+
+## Games
+
+* **Game focus:** pick the game window by part of its title. Until you do, a run pauses instead of
+  typing into whatever has the focus. It is checked before every key, so after it notices the game
+  lost focus no further key is sent (the held note is released) and playback pauses; it resumes when
+  you click back. Preview is sound-only and ignores focus.
+* **Game profiles** save a name + window-title fragment + transpose + delay + speed (+ a theme) in
+  `autopiano_games.json`. They apply at the start of a run, never in the middle of one.
+* **Elevated games:** Windows ignores input injected by a normal process into an elevated window.
+  If the game runs as administrator, start this app as administrator too (right-click > Run as
+  administrator). The app never elevates itself; it explains what to do.
+* **HUD and fullscreen:** the HUD is a normal always-on-top window, so the game must be windowed or
+  borderless. Exclusive fullscreen hides every overlay.
+
+## Features
+
+* **Sidebar pages:** Play, Library, Studio (humanize + DSP rack), Appearance, Hotkeys.
+* **Layout modes** (Appearance > Layout): *Full Studio*, *Compact* (icon rail, the Tune button slides
+  the Song/Tempo/Loop panel in) and a tiny always-on-top *Mini Player*.
+* **UI scale:** Auto, or 75 % - 200 %. Applies live.
+* **27 themes** (the original nine unchanged), a theme editor with live preview and JSON
+  import/export. Custom themes are saved as `Custom_Themes/<name>.json`.
+* **HUD 2.0:** Full, Bar, Keys and Roll styles, S/M/L/XL presets, per-theme key colours and
+  note-block styles.
+* **Library:** search, *All / Favorites / Recent / Variants*, grouping by category, sortable columns,
+  favorites, multi-select (Load, Queue, Favorite, Rename, Version history, Delete, Export). Variants
+  are songs whose names say so or whose notes overlap; they get a x2 badge.
+* **Categories:** pick or type a category on the Song card. Changing a song's category rewrites only
+  that one line, asks first, and keeps the old file in version history.
+* **Queue and setlists:** drag to reorder, shuffle, total time; setlists save to `Setlists/*.json`.
+* **Editor:** parser-aware colours, find/replace (Ctrl+F), transpose (-12/-1/+1/+12), Format,
+  *From cursor*, *Selection* and *Loop A-B* playback.
+* **Version history:** the previous file is copied byte for byte into `.history/<song>/` before a
+  save; *Restore* puts a version in the editor and writes nothing until you press Save.
+* **Preview mode:** plays the sheet through a small built-in synth with the HUD and sends **no** key.
+  The metronome follows the song's tempo changes; both need Preview.
+* **3-2-1 count-in** before the first key, so you can click into the game. Stop or Panic cancels it.
+* **MIDI import:** `.mid` is quantized to a step grid, fitted to the 61 keys, grouped into chords,
+  and shown as a preview (notes/chords/steps) before *Insert*; nothing is saved until you do.
+* **Tempo changes and bookmarks** are stored in the song header's `marks:` line, which V1 ignores.
+* **Humanize profiles** save the current humanize/strum values under a name
+  (`autopiano_profiles.json`); a song's `profile:` line restores them.
+* **Song analysis:** difficulty (0-100), peak notes/second, key range and estimated key.
+* **System tray:** Show window, Play/pause, Preview, Quit (skipped when there is no tray).
+* **Check for updates** (About card) opens the Releases page - the app never checks on its own and
+  never updates itself.
+
+Module map: `paths.py` (the one owner of every file location), `safety.py` (key release + crash log),
+`song_export.py` (sheet/project/pack export), `midi_export.py` / `midi_import.py`, `game_profiles.py`,
+`single_instance.py`, `welcome.py`, `selftest.py`, `version.py`; `tokens.py`, `themes.py`, `qss.py` +
+`style.py`, `icons.py`, `widgets.py` + `containers.py`, `pages.py`, `ui.py`, `hud.py` + `hud_layout.py`,
+`miniplayer.py`, `theme_editor.py`, `layout_modes.py`, `prefs.py`; `library.py`, `library_ui.py`,
+`history.py`, `sheet_tools.py`, `categories.py`, `editor_tools.py`; `phase3.py`, `phase3_ui.py`,
+`hotkey_ui.py`, `marks.py`, `profiles.py`, `song_stats.py`, `focus_guard.py`, `audio.py`, `tray.py`;
+`engine.py` (parser, plans, sender) and `storage.py` (song IO).
+
+## Song files
+
+One `.txt` per song. Line 1 is the delay in milliseconds, exactly like the AHK original. New saves add
+`key: value` header lines and `---MUSIC---`, then the sheet:
+
+```
+205
+format: 2
+category: General
+bpm: 292.68
+beat_div: 4
+mode: ms          (ms | bpm; in bpm mode, bpm + beat_div are the source of truth)
+speed: 1.0
+transpose: 0      (octaves, -3..3)
+humanize: 15
+strum: 10
+profile: Concert Pianist     (optional: a saved humanize profile's switches)
+marks: t@0=150;b@2=Bridge    (optional: tempo changes and bookmarks; V1 ignores this line)
+---MUSIC---
+<sheet>
+```
+
+If line 2 is not a `key: value` line the file is **legacy** (`delay / category / None / ---MUSIC--- /
+sheet`): it is read exactly as V1 did and is never rewritten unless you save. Files are written
+atomically as UTF-8 with CRLF newlines.
+
+In **ms** mode each step lasts the 35 ms key hold plus the delay, like V1. In **BPM** mode a step lasts
+exactly one division of the beat (Division 4 = quarter notes, 8 = eighths, 16 = sixteenths), so a sheet
+site's BPM plays at that tempo. Typing a BPM in **Target BPM** switches the mode by itself. Sheets from
+sites like sheetmusicgo.com write `3.0.W.r.`; a dot only separates notes, and the site's **Copy** turns
+dots into spaces, so **Spaces separate notes** (Tempo card) decides whether a space is a rest or a gap.
+**Match length** (`3:06`) sets the BPM so the sheet plays for exactly that long. The switch is
+remembered and saved with the song; BPM mode skips Humanize and Fatigue so the grid stays even.
+
+## If something goes wrong
+
+* **Nothing happens when I press Play:** pick the game window first; until you do, a run pauses. Also
+  check the game is not running as administrator (see above).
+* **A key is stuck:** press **F6** (Panic). It releases every key.
+* **The app will not start / hotkeys do not work:** run `AutoPianoStudio.exe --safe-mode` (no hotkeys,
+  no tray), then change the hotkeys or close whatever owns the key.
+* **Weird settings:** close the app and rename `autopiano_settings.ini` in the data folder; a fresh one
+  with V1 defaults is created. Corrupt settings are also recovered automatically (a `.bak` is kept).
+* **A crash:** `crash_log.txt` in the data folder has the traceback; **Copy diagnostics** adds the
+  version and environment. Please attach both to an issue.
+
+## Run from source (contributors)
+
+With Python 3.13 (3.12 works too):
+
+```bat
+py -3.13 -m pip install -r requirements.txt
+py -3.13 main.py
+```
+
+or double-click `Start AutoPiano.bat` (it installs PySide6 the first time). A source checkout keeps its
+data in the checkout folder, as it always did; set `AUTOPIANO_DATA_DIR` to use another folder.
+
+## Build the .exe
+
+```bat
+py -3.13 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+pyinstaller --noconfirm AutoPianoStudio.spec
+pyinstaller --noconfirm AutoPianoStudio-portable.spec
+dist\AutoPianoStudio.exe --selftest
+```
+
+`requirements-dev.txt` pins PyInstaller, `pyinstaller-hooks-contrib` and PySide6 exactly. The icon is
+generated by `py -3.13 tools/make_icons.py`; the version resource comes from `version_info.txt` and both
+must match `version.py`.
+
+## Tests
+
+```bat
+py -3.13 -m unittest discover -v
+```
+
+(use the Python you have; CI runs 3.12 and 3.13). The Qt tests run offscreen, show no window and send
+no key (`engine.RecordingInput`). They use the six tiny original songs in `tests/songs`, so a fresh
+checkout with no personal songs is green. Set `AUTOPIANO_SONG_DIR` to your song folder to opt into the
+extra tests against real files (they are skipped otherwise).
+
+## License
+
+MIT - see [LICENSE](LICENSE). The six demo songs in `tests/songs` are original and may be redistributed
+with the app; your own songs stay yours and are never committed (`.gitignore` blocks `*.txt` at the
+repository root).

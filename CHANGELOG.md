@@ -1,0 +1,85 @@
+# Changelog
+
+## 3.0.0 - 2026
+
+The release that makes Auto Piano Studio something you can hand to someone: one .exe, obvious saving,
+and playback that cannot leave a key held.
+
+### Download and run
+
+* **`AutoPianoStudio.exe`** - one file, no Python, no installer, no administrator rights, no internet.
+* **`AutoPianoStudio-portable.zip`** - the same app as a folder for people whose antivirus dislikes
+  one-file executables.
+* A three-step welcome on first launch: open the songs folder, play the demo (sound only), pick your
+  game window. The six small demo songs ship with the app.
+* **One instance only:** a second launch says the app is already running, so hotkeys are never
+  registered twice.
+
+### Where your files live
+
+* The .exe writes to `%LOCALAPPDATA%\AutoPianoStudio` instead of next to itself, so it works from
+  Downloads, a read-only folder or a synced OneDrive path.
+* `portable.txt` next to the .exe keeps everything beside the .exe (USB sticks).
+* `AUTOPIANO_DATA_DIR` points the app at any folder.
+* Upgrading from the source version **copies** songs, settings and library into the new folder on first
+  launch (nothing is moved or deleted; name clashes keep both files).
+* If `%LOCALAPPDATA%` is not writable the app falls back to `%TEMP%` and says so. It never writes into
+  `C:\Program Files`.
+
+### Saving and exporting
+
+* **Save**, **Save a copy**, **Export** and **Copy** are one click from the Song card and the editor's
+  right-click menu. No menu bar was added.
+* Export a V1-compatible sheet `.txt`, a project `.json` (every header setting and mark), a `.zip` song
+  pack with a manifest, or a Standard MIDI File.
+* Import `.txt`, `.json`, `.zip`, `.mid`, the clipboard, or drag a file onto the window.
+* Every write is atomic, keeps the previous version in `.history/`, confirms before overwriting and
+  never edits the original when you save a copy or export. Exports default to `Exports/` and remember
+  the last folder. The Library can batch-export a selection.
+* Legacy songs stay byte-for-byte identical until you save them.
+
+### Playback safety
+
+* One owner (`safety.py`) releases every held key on Stop, Panic, window close, tray quit, Qt quit,
+  `atexit`, uncaught exceptions, worker-thread crashes and a stalled player thread.
+* A watchdog releases the keys when the player stops advancing; its timeout is at least twice the
+  longest chord, so long notes are not cut.
+* `crash_log.txt` with a readable traceback, plus **Copy diagnostics** (version, data folder, song count,
+  releases, last crash).
+* The hotkey thread restarts once on failure with a banner; `--safe-mode` always opens with no hotkeys
+  and no tray.
+
+### Extras
+
+* **Game profiles** (`autopiano_games.json`): name + window title + transpose + delay + speed (+ theme),
+  applied only at the start of a run.
+* **Safe hotkey preset** (opt-in Ctrl+Alt+F3-F10) for games that use F-keys; saved F-key bindings are
+  never changed silently.
+* Corrupt `autopiano_settings.ini` is recovered automatically (the bad file is kept aside, a `.bak` of
+  the good one remains).
+* **Check for updates** (About card) opens the Releases page. No telemetry, no startup network access,
+  no self-update.
+* `--version` and `--selftest` for scripts and CI.
+
+### Build and tests
+
+* PyInstaller 6.22.3 + `pyinstaller-hooks-contrib` 2026.10, pinned in `requirements-dev.txt`, with
+  committed onefile and onedir specs, an icon and a Windows version resource.
+* The suite runs from a checkout with **no personal songs**: six tiny original songs in `tests/songs`
+  are the fixtures (and the app demos). Real-library tests are opt-in via `AUTOPIANO_SONG_DIR`.
+* CI (GitHub Actions, `windows-latest`) runs the suite on Python 3.12 and 3.13, builds both executables,
+  runs `--selftest` on each and attaches the files plus `SHA256SUMS.txt` to a draft release for tags.
+* Fixed the two long-standing test failures: `relative_time` no longer raises on pre-1970 timestamps
+  Windows cannot format, and the every-song test accepts both legacy and format 2 files.
+* `style.StyleManager.apply_stylesheet` skips an identical stylesheet, which makes window creation and
+  startup about three times faster.
+
+## 2.0.0
+
+The V2 release: sidebar UI, 27 themes, HUD 2.0, layout modes (Full, Compact, Mini Player), the library
+with setlists and version history, the editor, preview synth, count-in, MIDI import, tempo marks,
+bookmarks, humanize profiles and the game focus guard. See the README sections.
+
+## 1.0.0
+
+Python port of the AHK AutoPiano_Ultimate v18: the same songs, timing, hotkeys and HUD.

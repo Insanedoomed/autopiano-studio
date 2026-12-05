@@ -1,0 +1,57 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller onedir spec: ``dist\\AutoPianoStudio-portable\\AutoPianoStudio.exe``.
+
+The folder is shipped as ``AutoPianoStudio-portable.zip``: it starts faster than
+the onefile build and antivirus products are friendlier to it.
+
+Build with ``pyinstaller --noconfirm AutoPianoStudio-portable.spec``.
+"""
+
+from pathlib import Path
+
+ROOT = Path(SPECPATH)
+
+a = Analysis(
+    [str(ROOT / "main.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[(str(ROOT / "tests" / "songs" / "*.txt"), "demos")],
+    hiddenimports=["PySide6.QtMultimedia"],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter"],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="AutoPianoStudio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(ROOT / "assets" / "AutoPianoStudio.ico"),
+    version=str(ROOT / "version_info.txt"),
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="AutoPianoStudio-portable",
+)

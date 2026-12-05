@@ -1,0 +1,6 @@
+# Build and development pins (the app itself needs only requirements.txt).
+# PyInstaller 6.10 added Python 3.13 support; these are the exact versions the
+# released AutoPianoStudio.exe is built with.
+-r requirements.txt
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

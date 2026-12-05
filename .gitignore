@@ -2,6 +2,7 @@
 # (root only, so tests/songs/*.txt - the six committed demos - stay tracked)
 /*.txt
 !requirements*.txt
+!/version_info.txt
 
 # ---- build output ----
 build/

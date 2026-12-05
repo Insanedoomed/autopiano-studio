@@ -1,0 +1,69 @@
+"""Render the README screenshots from the real window, offscreen.
+
+``py -3.13 tools/make_screenshots.py`` writes ``docs/screenshot.png`` (Play page)
+and ``docs/screenshot-library.png``. Nothing is typed into any window: the engine
+uses ``RecordingInput`` and the data folder is a throw-away copy of the demos.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QSettings                      # noqa: E402
+from PySide6.QtWidgets import QApplication                # noqa: E402
+
+import engine as eng                                      # noqa: E402
+import paths                                              # noqa: E402
+import ui as U                                            # noqa: E402
+from hud import HudOverlay                                # noqa: E402
+
+
+def main() -> int:
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    tmp = Path(tempfile.mkdtemp(prefix="autopiano-shots-"))
+    paths.set_data_dir(tmp)
+    for song in (ROOT / "tests" / "songs").glob("*.txt"):
+        shutil.copy2(song, tmp / song.name)
+    settings = QSettings(str(tmp / "s.ini"), QSettings.Format.IniFormat)
+    settings.setValue("appearance/animations", False)
+
+    patch = mock.patch.object(U.MainWindow, "_screen_avail", lambda self: (2560, 1440))
+    patch.start()
+    win = U.MainWindow(eng.Engine(eng.RecordingInput(), eng.EngineSignals()), HudOverlay(),
+                       tmp, settings, None)
+    win.resize(1440, 900)
+    win.show()
+    app.processEvents()
+    win._load_name("Demo Waltz")          # song names are file stems
+    app.processEvents()
+
+    out = ROOT / "docs"
+    out.mkdir(exist_ok=True)
+    win.show_page(0)
+    app.processEvents()
+    win.grab().save(str(out / "screenshot.png"))
+    win.show_page(1)
+    app.processEvents()
+    win.grab().save(str(out / "screenshot-library.png"))
+    win.show_page(0)
+    win.close()
+    patch.stop()
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f"wrote {out / 'screenshot.png'} and {out / 'screenshot-library.png'}")
+    del app
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
