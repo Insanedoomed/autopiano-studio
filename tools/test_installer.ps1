@@ -29,9 +29,10 @@ if (@(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue).Count -ne 0) {
 if ($UseDefaults -and (Test-Path $installDir)) {
     throw "an app is already installed at $installDir; uninstall it before -UseDefaults"
 }
-# The setup uses one AppId, so installing to a test folder on a PC that already
-# has the app would replace that install's Apps & Features entry (and removing
-# the test copy would delete the entry). Refuse instead of damaging it.
+# The setup uses one AppId (MyAppId in installer/AutoPianoStudio.iss), so
+# installing to a test folder on a PC that already has the app would replace
+# that install's Apps & Features entry (and removing the test copy would delete
+# the entry). Refuse instead of damaging it.
 $registered = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
     Where-Object { $_.PSChildName -like "*B0F2A0A1-3C6D-4E2B-9A6A-1D2F7A9C4E10*" })
 if ($registered.Count -ne 0) {

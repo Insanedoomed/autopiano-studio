@@ -32,6 +32,13 @@ SHA-256:
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
 code-signed, so SmartScreen may show **More info > Run anyway** once.
 
+## Coming from V1.2 or earlier?
+
+The old **Open** button only opened a sheet in the editor; it never copied your files into the
+Library, so those songs are still wherever you picked them (for example
+`%LOCALAPPDATA%\AutoPianoStudio\Exports`). Nothing was deleted. Add them once with **Library →
+Add songs… → Ctrl+A → Open**, or with **Open song** and several files selected.
+
 ## Adding a folder of songs
 
 1. Open **Library** and click **Add songs…** next to the song count (the icon-only button in a narrow
@@ -40,14 +47,15 @@ code-signed, so SmartScreen may show **More info > Run anyway** once.
 3. Every song appears in the list, selected; click **Load** to play one.
 
 The same multi-file selection works from **Open song** in the Play tool row, and dropping the files on
-the window does it too. If a file is not a readable sheet, it is named in one message after the others
-are added.
+the window does it too. Choosing a single file with **Open song** opens it in the editor without
+copying it (press **Save** to keep it); **Add songs…** always copies. If a file is not a readable
+sheet, it is named in one message after the others are added.
 
 ## Checks
 
-* **555 tests passed** (7 skipped) in the headless suite, including imports while Favorites and a
-  search are active, a pack opened under a filter, a new song saved under a filter, and the button's
-  label at 800, 1000, 1200 and 1600 px.
+* **556 tests passed** (7 skipped) in the headless suite, including the Play page's Open button with
+  several files chosen, imports while Favorites and a search are active, a pack opened under a
+  filter, a new song saved under a filter, and the button's label at 800, 1000, 1200 and 1600 px.
 * Both packaged builds pass the end-to-end self-install test, the installer/shortcut/uninstaller test,
   and a launch after installing; the suite runs on Python 3.12 and 3.13 in CI.
 
