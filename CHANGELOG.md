@@ -1,5 +1,17 @@
 # Changelog
 
+## V1.3.3 - 2026-12-06
+
+### Preview moved to Studio
+
+* **Preview through the speakers**, the metronome, the 3-2-1 count-in and the volume now live in
+  **Studio**, under Humanize, instead of at the bottom of the Play drawer where they were easy to
+  miss. The controls and their saved settings are unchanged; only the location moved.
+* The Play drawer keeps the width fix that stops the Song and Tempo cards from losing their right
+  edge at a 90% UI scale and at 1280-1600 px window widths.
+* **Studio stacks its two columns on a narrow window**, so Pitch, Chords and Notation stay reachable
+  at the smallest supported 1040 px window instead of sitting past the right edge.
+
 ## V1.3.2 - 2026-12-06
 
 * The Library's **Add songs…** button shows its full label where the row has room and the icon alone

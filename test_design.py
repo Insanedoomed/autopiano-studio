@@ -1260,10 +1260,10 @@ class WindowShellTests(WindowTestCase):
             self.assertFalse(win.grab().isNull())
 
     def test_play_side_panel_does_not_crop_its_cards(self) -> None:
-        # The Song / Tempo / Preview cards used to need 538 px while the drawer
-        # viewport was 332 px, so their right edge was invisible and unreachable.
-        # 90 % is the scale the 1600 px screenshot was using; it used to leave
-        # the drawer cards with only 1 px of slack.
+        # The Song / Tempo cards used to need 538 px while the drawer viewport
+        # was 332 px, so their right edge was invisible and unreachable. 90 % is
+        # the scale the 1600 px screenshot was using; it used to leave the
+        # drawer cards with only 1 px of slack.
         win = self.make()
         win.show_initial()
         win.show_page(0)
@@ -1290,6 +1290,33 @@ class WindowShellTests(WindowTestCase):
                     self.assertLessEqual(right, page.width(), (scale, width))
         finally:
             manager.configure(scale=1.0)
+
+    def test_preview_and_metronome_live_in_studio(self) -> None:
+        # Preview through the speakers sat below the fold in the Play drawer;
+        # it belongs with the other sound settings on the Studio page.
+        win = self.make()
+        win.show_initial()
+        win.show_page(2)
+        self.pump(5)
+        studio = win.stack.widget(2)
+        for control in (win.preview_check, win.metro_check, win.count_check, win.volume_slider):
+            self.assertTrue(studio.isAncestorOf(control))
+            self.assertTrue(control.isVisible())
+            self.assertFalse(win.drawer.isAncestorOf(control))
+        self.assertTrue(win.preview_row.isVisible())
+
+    def test_studio_columns_stack_at_the_minimum_width(self) -> None:
+        # 1040 px is the smallest supported window; two side-by-side columns
+        # clipped the Pitch/Chords/Notation cards, so they stack instead.
+        win = self.make()
+        win.show_initial()
+        win.show_page(2)
+        win.resize(1240, 800)
+        self.pump(8)
+        self.assertFalse(win.studio_columns.is_stacked())
+        win.resize(1040, 680)
+        self.pump(8)
+        self.assertTrue(win.studio_columns.is_stacked())
 
     def test_play_layout_has_an_horizontal_fallback_at_125_percent(self) -> None:
         # A larger UI scale makes the editor wider than its column. The main

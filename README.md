@@ -198,7 +198,8 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
 * **Version history:** the previous file is copied byte for byte into `.history/<song>/` before a
   save; *Restore* puts a version in the editor and writes nothing until you press Save.
 * **Preview mode:** plays the sheet through a small built-in synth with the HUD and sends **no** key.
-  The metronome follows the song's tempo changes; both need Preview.
+  Turn it on in **Studio > Preview & metronome**; the metronome follows the song's tempo changes and
+  both need Preview.
 * **3-2-1 count-in** before the first key, so you can click into the game. Stop or Panic cancels it.
 * **MIDI import:** `.mid` is quantized to a step grid, fitted to the 61 keys, grouped into chords,
   and shown as a preview (notes/chords/steps) before *Insert*; nothing is saved until you do.

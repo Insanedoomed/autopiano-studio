@@ -13,8 +13,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
 
 import paths
 import version
@@ -110,6 +110,39 @@ def _column(spacing: float = 2) -> tuple[QWidget, QVBoxLayout]:
     lay = QVBoxLayout(host)
     manager.spaced(lay, (0, 0, 1, 1), spacing)
     return host, lay
+
+
+class _StackedColumns(QWidget):
+    """Two equal columns, stacked vertically when the page is too narrow for them.
+
+    A fixed two-column row clipped the right-hand cards at the smallest supported
+    window (1040 px); stacking keeps every card reachable instead of hiding it
+    behind a horizontal scrollbar that the Studio page never had.
+    """
+
+    def __init__(self, left: QWidget, right: QWidget, breakpoint: int = 900) -> None:
+        super().__init__()
+        self._breakpoint = breakpoint
+        self._stacked: bool | None = None
+        self._box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        manager.spaced(self._box, (0, 0, 1, 1), 2)
+        self._box.addWidget(left, 1)
+        self._box.addWidget(right, 1)
+        self._apply()
+
+    def _apply(self) -> None:
+        stacked = self.width() < manager.metrics.px(self._breakpoint)
+        if stacked != self._stacked:
+            self._stacked = stacked
+            self._box.setDirection(QBoxLayout.Direction.TopToBottom if stacked
+                                   else QBoxLayout.Direction.LeftToRight)
+
+    def is_stacked(self) -> bool:
+        return bool(self._stacked)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply()
 
 
 def _spin(lo: int, hi: int, value: int, suffix: str = "") -> Spin:
@@ -384,7 +417,6 @@ def build_play_page(win: "MainWindow") -> QWidget:
     lr.addWidget(field("End", win.loop_end), 1)
     loop.add(lr)
     col.addWidget(loop)
-    col.addWidget(phase3_ui.preview_card(win))
     col.addWidget(phase3_ui.focus_card(win))
     col.addWidget(phase3_ui.stats_card(win))
     col.addWidget(phase3_ui.marks_card(win))
@@ -406,12 +438,13 @@ def build_studio_page(win: "MainWindow") -> QWidget:
     from ui import PROFILES  # noqa: F401 - the profiles module fills the combo at startup
 
     host = QWidget()
-    outer = QHBoxLayout(host)
+    outer = QVBoxLayout(host)
     manager.spaced(outer, (0, 0, 1, 1), 2)
     left, lcol = _column(2)
     right, rcol = _column(2)
-    outer.addWidget(left, 1)
-    outer.addWidget(right, 1)
+    columns = _StackedColumns(left, right)
+    win.studio_columns = columns
+    outer.addWidget(columns)
     feel = Card("Humanize", icon="move", collapsible=True, key="humanize")
     win.human_spin = _spin(0, 500, 15, " ms")
     win.strum_spin = _spin(0, 500, 10, " ms")
@@ -432,6 +465,10 @@ def build_studio_page(win: "MainWindow") -> QWidget:
     feel.add(field("Profile preset", win.profile_combo, "Sets the humanize and strum values above."))
     feel.add(phase3_ui.profile_buttons(win))
     lcol.addWidget(feel)
+
+    # Preview is a sound setting, so it lives with Humanize and the DSP rack
+    # instead of at the bottom of the Play drawer, where it was easy to miss.
+    lcol.addWidget(_remember(win, phase3_ui.preview_card(win)))
 
     pitch = Card("Pitch", icon="keyboard", collapsible=True, key="pitch")
     win.trans_combo = Segmented(TRANSPOSE_LABELS)
