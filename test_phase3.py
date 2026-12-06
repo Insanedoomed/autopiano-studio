@@ -400,6 +400,80 @@ class WindowPhase3Tests(base.WindowTestCase):
         self._wait(lambda: self.engine.state == eng.STOPPED)
         win._audio = None
 
+    def test_play_warms_every_key_before_starting_the_engine(self) -> None:
+        from types import SimpleNamespace
+
+        class FakeAudio:
+            def __init__(self) -> None:
+                self.keys = ""
+
+            def warm_keys(self, keys: str) -> None:
+                self.keys = keys
+
+        class FakeEngine:
+            state = eng.STOPPED
+
+            def __init__(self) -> None:
+                self.jobs = []
+
+            def start(self, jobs, repeat) -> None:
+                self.jobs = jobs
+
+        win = self.make()
+        original_audio, original_switch, original_engine = win._audio, win._switch, win._engine
+        fake_audio, fake_engine = FakeAudio(), FakeEngine()
+        win._audio = fake_audio
+        win._switch = SimpleNamespace(use_preview=True)
+        win._engine = fake_engine
+        win.editor.setPlainText("a b c d")
+        try:
+            win._play_now()
+        finally:
+            win._audio, win._switch, win._engine = original_audio, original_switch, original_engine
+        self.assertTrue(set("abcd") <= set(fake_audio.keys))   # not just the first chord
+        self.assertTrue(fake_engine.jobs)
+
+    def test_plan_warming_uses_the_transposed_keys_not_the_raw_sheet(self) -> None:
+        from types import SimpleNamespace
+
+        class FakeAudio:
+            def __init__(self) -> None:
+                self.keys = ""
+
+            def warm_keys(self, keys: str) -> None:
+                self.keys = keys
+
+        win = self.make()
+        st = eng.PlaySettings(transpose_octaves=1, invert_case=True, humanize_on=False,
+                              strum_on=False)
+        plan = eng.build_plan(eng.parse_sheet("abc", st.dash_is_rest, st.space_is_separator), st)
+        expected = "".join(step.keys for step in plan.steps)
+        self.assertNotEqual(expected, "abc")                    # the transform really changed keys
+        original_audio, original_switch = win._audio, win._switch
+        fake_audio = FakeAudio()
+        win._audio = fake_audio
+        win._switch = SimpleNamespace(use_preview=True)
+        try:
+            win._warm_plan(plan)
+        finally:
+            win._audio, win._switch = original_audio, original_switch
+        self.assertEqual(fake_audio.keys, expected)
+
+    def test_preview_playback_settings_remove_the_keyboard_hold(self) -> None:
+        win = self.make()
+        self.assertEqual(win._settings_from_ui().key_hold_ms, eng.KEY_HOLD_MS)
+        win.preview_check.blockSignals(True)
+        win.preview_check.setChecked(True)
+        win.preview_check.blockSignals(False)
+        try:
+            self.assertEqual(win._playback_settings().key_hold_ms, 0)
+            # The sheet statistics and length still describe the real typed run.
+            self.assertEqual(win._settings_from_ui().key_hold_ms, eng.KEY_HOLD_MS)
+        finally:
+            win.preview_check.blockSignals(True)
+            win.preview_check.setChecked(False)
+            win.preview_check.blockSignals(False)
+
     def test_preview_and_metronome_need_the_audio_output(self) -> None:
         win = self.make()                                          # built without audio (offscreen)
         win.preview_check.setChecked(True)
@@ -635,7 +709,7 @@ class SynthTests(unittest.TestCase):
     def test_loud_chords_are_limited_instead_of_clipping(self) -> None:
         mixer = audio.Mixer(rate=8000)
         mixer.volume = 1.0
-        for ch in "1234567890qwerty":
+        for ch in audio.CHROMATIC[:16]:
             mixer.note_on(ch)
         pcm = mixer.read(2000)
         peak = max(abs(s) for s in array("h", pcm))
@@ -644,12 +718,53 @@ class SynthTests(unittest.TestCase):
 
     def test_stealing_old_voices_fades_them_out_instead_of_cutting_them(self) -> None:
         mixer = audio.Mixer(rate=8000)
-        for ch in "1234567890qwerty":
+        for ch in audio.CHROMATIC[:audio.MAX_VOICES]:
             mixer.note_on(ch)
-        mixer.note_on("u")                                # one more than MAX_VOICES
+        mixer.note_on(audio.CHROMATIC[audio.MAX_VOICES])  # one more than MAX_VOICES
         self.assertGreater(mixer.voice_count(), audio.MAX_VOICES)   # the old one fades, not stops
         mixer.read(200)                                  # the 12 ms fade has finished
         self.assertLessEqual(mixer.voice_count(), audio.MAX_VOICES)
+
+    def test_the_audio_pull_is_small_enough_to_keep_onsets_on_their_step(self) -> None:
+        self.assertEqual(audio.pull_frames(16384), audio.MAX_PULL_FRAMES)
+        self.assertEqual(audio.pull_frames(2), 1)               # never returns zero frames
+        self.assertLessEqual(audio.MAX_PULL_FRAMES, 256)       # < 12 ms at 22.05 kHz
+
+    def test_chord_notes_sit_slightly_back_from_the_leading_note(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(0.20)
+        backend.key_down("a")
+        lead = mixer._voices[-1].gain
+        backend.key_down("b")
+        chord = mixer._voices[-1].gain
+        self.assertEqual(lead, 1.0)
+        self.assertLess(chord, lead)                      # the melody note leads the chord
+        self.assertGreater(chord, 0.8)                    # subtle, not a different instrument
+
+    def test_a_note_is_gated_to_the_step_and_released_cleanly(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        mixer.note_on("a", hold_seconds=0.10)
+        start = array("h", mixer.read(400))               # 50 ms: still sounding
+        self.assertGreater(max(abs(s) for s in start), 1000)
+        mixer.read(1200)                                  # 200 ms total: gate + release are over
+        self.assertEqual(mixer.voice_count(), 0)
+
+    def test_repeated_note_damps_the_old_string(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        mixer.note_on("a", hold_seconds=1.0)
+        old = mixer._voices[0]
+        mixer.note_on("a", hold_seconds=1.0)
+        self.assertEqual(old.release_start, old.pos)      # the first string is damped now
+        self.assertEqual(mixer.voice_count(), 2)          # both fade; no hard cut
+
+    def test_warming_a_sheet_leaves_no_note_to_render_during_play(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("abc")
+        before = dict(mixer._bank)
+        for ch in "abc":
+            mixer.note_on(ch, 0.2)
+        self.assertEqual(set(mixer._bank), set(before))    # all three were already cached
 
     def test_the_demo_warms_only_the_keys_it_uses(self) -> None:
         mixer = audio.Mixer(rate=8000)

@@ -1,5 +1,27 @@
 # Changelog
 
+## V1.3.4 - 2026-12-06
+
+### A real piano in Preview, at the right tempo
+
+* **Preview now sounds like a piano, not a stack of sine waves.** Each note is built from a detuned
+  string pair through the middle of the piano (or one rich string in the bass and treble),
+  inharmonic partials with random starting phases, a short felt-hammer knock, a bright attack that
+  settles into a long decay, and a small room reverb. Bass and treble notes carry 20 partials, so
+  low notes keep their body and high notes keep their sparkle.
+* **Notes follow the song's tempo instead of washing together.** Preview no longer inherits the
+  35 ms keyboard key-hold (nothing is being typed), so an ms-mode step is exactly the delay and BPM
+  you set - the displayed 504 BPM now plays at 504, not about 389. Each note is also gated to its
+  step and released with a short damper fade, so fast passages stay articulated and slow ones ring.
+  The audio device is fed 128-frame chunks, and every key in the run is rendered before playback
+  starts, so notes start on their step instead of bunching or stalling on a cold note.
+* **Repeated notes are re-struck cleanly:** the old string is damped before the new attack, instead
+  of two copies of the same note piling up.
+* **Subtle dynamics:** the first note of each step leads, chord notes sit slightly back, and the
+  step-to-step level varies a few percent, so repeated chords are not mechanically identical.
+* More headroom for big chords (24 voices), a larger audio buffer for smoother playback, and a
+  warmer woodblock metronome click.
+
 ## V1.3.3 - 2026-12-06
 
 ### Preview moved to Studio

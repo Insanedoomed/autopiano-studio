@@ -444,6 +444,23 @@ class SchedulerTests(unittest.TestCase):
         worst = max(abs((downs[i] - downs[0]) - i * 0.100) for i in range(len(downs)))
         self.assertLess(worst, 0.006, f"worst deviation {worst * 1000:.2f} ms")
 
+    def test_preview_key_hold_zero_puts_onsets_on_the_delay_grid(self) -> None:
+        st = E.PlaySettings(delay_ms=60, key_hold_ms=0, humanize_on=False, fatigue_on=False,
+                            strum_on=False)
+        backend, _ = self.run_engine("a" * 20, st)
+        downs = [t for t, kind, _ in backend.log if kind == "down"]
+        worst = max(abs((downs[i] - downs[0]) - i * 0.060) for i in range(len(downs)))
+        self.assertLess(worst, 0.006, f"worst deviation {worst * 1000:.2f} ms")
+
+    def test_the_engine_sets_the_gate_before_the_first_key_of_a_step(self) -> None:
+        st = E.PlaySettings(delay_ms=60, key_hold_ms=0, humanize_on=False, fatigue_on=False,
+                            strum_on=False)
+        backend, _ = self.run_engine("ab", st)
+        self.assertGreaterEqual(len(backend.gates), 2)
+        self.assertAlmostEqual(backend.gates[0][1], 0.060)
+        first_down = next(t for t, kind, _ in backend.log if kind == "down")
+        self.assertLessEqual(backend.gates[0][0], first_down)
+
     def test_exact_tempo_is_metronomic_no_human_jitter(self) -> None:
         st = E.PlaySettings(delay_ms=100, tempo_exact=True, humanize_on=True, humanize_ms=15,
                             fatigue_on=True, strum_on=False)

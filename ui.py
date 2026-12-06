@@ -331,6 +331,16 @@ class MainWindow(Phase3Mixin, QMainWindow):
             tempo_changes=self._tempo_changes(),
         ).normalized()
 
+    def _preview_settings(self, st: PlaySettings) -> PlaySettings:
+        """Preview sends no keys, so the 35 ms keyboard hold is not part of its step."""
+        check = getattr(self, "preview_check", None)
+        if check is not None and check.isChecked():
+            return replace(st, key_hold_ms=0).normalized()
+        return st
+
+    def _playback_settings(self) -> PlaySettings:
+        return self._preview_settings(self._settings_from_ui())
+
     def _push_hud_context(self) -> None:
         st = self._settings_from_ui()
         delay = eng.effective_delay_ms(st.delay_ms, st.speed, st.sustain)
@@ -578,14 +588,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if is_placeholder(text):
             self._set_diag("Canceled Run. Active Sheet Block Empty.")
             return
-        st = self._game_adjusted_settings(self._settings_from_ui())
+        st = self._game_adjusted_settings(self._playback_settings())
         title = self.song_name.text().strip() or "Untitled"
         plan = build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st)
         if not plan.steps:
             self._set_diag("Canceled Run. Nothing to play in the Loop Start/End range.")
             return
-        first = next((step.keys for step in plan.steps if step.keys), "")
-        self._warm_preview(first)             # the first chord only: short and bounded
+        # Every key this run will use must be in the bank before the engine starts:
+        # rendering a cold note inside the engine thread delays the next step.
+        self._warm_plan(plan)
         self._play_editor, self._play_offset = self.editor, 0
         self._play_mode = "cursor"
         self._engine.start([Job(title, text, st, from_editor=True)], self.rpt_check.isChecked())
@@ -606,7 +617,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not self._queue:
             self._set_diag("Queue is empty. Select a track and use Add To Queue.")
             return
-        base = self._game_adjusted_settings(self._settings_from_ui())
+        base = self._game_adjusted_settings(self._playback_settings())
         jobs: list[Job] = []
         for name in self._queue:
             path = storage.song_path(self._folder, name)
@@ -631,6 +642,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
             jobs.append(Job(name, song.sheet, st, from_editor=False))
         if not jobs:
             return
+        warm = "".join(step.keys for job in jobs
+                       for step in build_plan(parse_sheet(job.sheet, job.settings.dash_is_rest,
+                                                          job.settings.space_is_separator),
+                                              job.settings).steps)
+        self._warm_preview(warm)
         self._play_editor, self._play_offset = None, 0
         self._engine.start(jobs, self.rpt_check.isChecked())
 
@@ -1414,18 +1430,29 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not self.preview_check.isChecked():
             self._set_diag("Preview could not start, so no keys were sent.")
             return False
-        self._warm_preview(song.sheet)         # the demo starts with its notes already built
-        self.play()
+        self.play()                           # _play_now warms the transformed demo plan
         self._set_diag(f"Playing the demo '{name}' through the speakers (no keys are sent)")
         return True
 
+    def _warm_plan(self, plan) -> None:
+        """Warm the transformed keys the plan will actually press, not the raw sheet."""
+        self._warm_preview("".join(step.keys for step in plan.steps))
+
     def _warm_preview(self, keys: str) -> None:
-        """Render a sheet's notes before Preview starts, so its first step never waits."""
+        """Render every note the run will use before Preview starts.
+
+        Rendering a cold note takes 60-130 ms; doing that inside the engine would
+        delay the next step and break the tempo of the first play.
+        """
         if not keys or self._switch is None or not getattr(self._switch, "use_preview", False):
             return
         warm = getattr(self._audio, "warm_keys", None)
         if callable(warm):
-            warm(keys)
+            QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+            try:
+                warm(keys)
+            finally:
+                QApplication.restoreOverrideCursor()
 
     def copy_diagnostics(self) -> str:
         """Put the diagnostics (version, data folder, last crash ...) on the clipboard."""
@@ -2069,12 +2096,13 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 return
             start, part, repeat = a, text[a:b], mode == "loop"
             suffix = " (loop)" if repeat else " (selection)"
-        st = self.slice_settings(start, start + len(part))   # tempo marks come along, relative
-        if not part.strip() or not build_plan(
-                parse_sheet(part, st.dash_is_rest, st.space_is_separator), st).steps:
+        st = self._preview_settings(self.slice_settings(start, start + len(part)))  # marks stay relative
+        plan = build_plan(parse_sheet(part, st.dash_is_rest, st.space_is_separator), st)
+        if not part.strip() or not plan.steps:
             self._set_diag("Nothing to play in that part of the sheet.")
             return
         title = (self.song_name.text().strip() or "Untitled") + suffix
+        self._warm_plan(plan)
         self._play_editor, self._play_offset = ed, start
         self._play_mode = mode
         self._engine.start([Job(title, part, st, from_editor=True)], repeat)

@@ -14,7 +14,7 @@ import re
 
 #: What people read. Every window, the About box, ``--version``, the crash log
 #: and the .exe's Properties all show this string.
-__version__ = "V1.3.3"
+__version__ = "V1.3.4"
 
 #: Owner / publisher of the app (shown in the About box and in the .exe's
 #: Properties > Details as the company name).

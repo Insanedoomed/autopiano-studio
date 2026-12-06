@@ -412,6 +412,9 @@ class PlaySettings:
     #: BPM mode: a step lasts exactly one division of the beat (the key hold is not added and
     #: Humanize / Fatigue are skipped, so the grid is metronomic).
     tempo_exact: bool = False
+    #: How long a key is held before it is released. Typing a key needs the 35 ms hold; Preview
+    #: plays a synth, so it uses 0 and a step is exactly the delay the tempo controls show.
+    key_hold_ms: int = KEY_HOLD_MS
 
     def normalized(self) -> "PlaySettings":
         """Clamp every field to a sane range."""
@@ -427,6 +430,7 @@ class PlaySettings:
             loop_end_pct=min(100.0, max(0.0, float(self.loop_end_pct))),
             tempo_changes=tuple(sorted((max(0, int(o)), max(1, int(d))) for o, d in self.tempo_changes)),
             tempo_exact=bool(self.tempo_exact),
+            key_hold_ms=max(0, min(200, int(self.key_hold_ms))),
         )
 
 
@@ -461,7 +465,7 @@ def step_body_s(keys: str, st: PlaySettings) -> float:
     if n == 0:
         return 0.0
     lo, hi = _gap_bounds_s(st)
-    return n * KEY_HOLD_MS / 1000 + (n - 1) * (lo + hi) / 2
+    return n * st.key_hold_ms / 1000 + (n - 1) * (lo + hi) / 2
 
 
 @dataclass(slots=True)
@@ -612,7 +616,11 @@ class RecordingInput:
 
     def __init__(self) -> None:
         self.log: list[tuple[float, str, str]] = []
+        self.gates: list[tuple[float, float]] = []
         self._down: set[str] = set()
+
+    def set_note_seconds(self, seconds: float) -> None:
+        self.gates.append((time.perf_counter(), seconds))
 
     def key_down(self, ch: str) -> bool:
         if ch not in KEYMAP:
@@ -1030,7 +1038,7 @@ class Engine:
         t_note = t_fire
         last_up = t_fire
         pressed = 0
-        hold = KEY_HOLD_MS / 1000
+        hold = st.key_hold_ms / 1000
         for idx, ch in enumerate(notes):
             if idx > 0 and self._wait_until(t_note, pausable=False) is None:
                 return None
@@ -1111,6 +1119,12 @@ class Engine:
                     delay_ms=round(delay_s * 1000), speed=self._speed, keys=keys,
                     avg_late_ms=late_sum / (i + 1) * 1000, max_late_ms=late_max * 1000))
 
+            # The input backend needs the current step length before the first
+            # key, not after it: tempo marks and queue tracks would otherwise
+            # start with the previous step's gate.
+            setter = getattr(self._input, "set_note_seconds", None)
+            if callable(setter):
+                setter(step_period_s(delay_s, body_s, st.tempo_exact))
             result = self._press_step(ev.keys, st, t_fire, on_first)
             if result is None:
                 return None

@@ -21,13 +21,22 @@ from engine import CHROMATIC, KEYMAP, InputBackend
 
 RATE = 22050
 LOWEST_HZ = 65.4064                       # C2: key "1", the lowest of the 61 keys
-MAX_VOICES = 16
-MAX_PARTIALS = 14                         # per note; the Nyquist limit trims the treble
+MAX_VOICES = 24
+MAX_PULL_FRAMES = 128                    # QAudioSink may ask for 8192; never render that far ahead
+MAX_PARTIALS = 20                         # total sine components per note (strings included)
 NOTE_PEAK = 14000                         # headroom: a chord is caught by the soft limiter
+DEFAULT_HOLD_S = 1.2                      # direct Mixer use outside Preview still rings naturally
+RELEASE_S = 0.09                          # damper fade after the step's gate
 MIN_BPM, MAX_BPM = 10.0, 600.0
 _INDEX = {ch: i for i, ch in enumerate(CHROMATIC)}
 _LIMIT = 30000.0                          # above this the mixer compresses, never clips
 _KNEE = 2767.0                            # 30000 + 2767 = 32767
+
+
+def pull_frames(maxlen: int) -> int:
+    """Frames one ``readData`` call may return; QAudioSink can ask for 8192, which would
+    quantize note onsets into 371 ms bursts.  A small pull keeps onsets close to their step."""
+    return min(MAX_PULL_FRAMES, max(1, maxlen // 2))
 
 
 def note_hz(index: int) -> float:
@@ -41,13 +50,13 @@ def _inharmonicity(index: int) -> float:
 
 
 def _hammer(rate: int, index: int) -> list[float]:
-    """A very short filtered noise burst: the felt hammer striking the string."""
-    n = max(1, int(rate * 0.018))
+    """A short felt-hammer noise burst: the knock at the start of every piano note."""
+    n = max(1, int(rate * 0.009))
     rng = random.Random(9173 + index * 131)
     out = [0.0] * n
     lowpass = 0.0
-    cutoff = 0.42 + 0.30 * (index / 60.0)        # brighter towards the treble
-    decay = 1.0 / (rate * 0.0045)
+    cutoff = 0.55 + 0.25 * (index / 60.0)        # brighter towards the treble
+    decay = 1.0 / (rate * 0.0025)
     for i in range(n):
         lowpass += cutoff * (rng.uniform(-1.0, 1.0) - lowpass)
         out[i] = lowpass * math.exp(-i * decay)
@@ -55,53 +64,74 @@ def _hammer(rate: int, index: int) -> list[float]:
 
 
 def render_note(index: int, rate: int = RATE) -> array:
-    """One piano-like note: inharmonic partials, a hammer attack and a natural decay."""
+    """One piano-like note: detuned strings, inharmonic partials, hammer and decay.
+
+    A real piano note is not a stack of equal sines: the three strings of a low
+    note are tuned slightly apart (slow beating), the partials start with random
+    phases, the top partials die away first, and a felt hammer gives a short
+    broadband knock before the tone blooms.  Those details are what separate a
+    piano from an organ, so this renderer models all of them.
+    """
     freq = note_hz(index)
-    seconds = max(0.55, 2.10 - index * 0.024)
+    seconds = max(0.95, 2.40 - index * 0.024)
     n = int(rate * seconds)
-    attack = max(1, int(rate * 0.003))
+    attack = max(1, int(rate * 0.0025))
     stiffness = _inharmonicity(index)
-    # Two slightly different strings per note give the slow beating of a real piano.
-    detune = 0.00045
-    partials: list[tuple[float, float, float]] = []
-    for m in range(1, MAX_PARTIALS + 1):
+    rng = random.Random(104729 + index * 7919)
+    # The middle of the piano gets two slightly detuned strings for the warm
+    # beating; bass and treble use one string but many more partials, so low
+    # notes keep their brightness instead of becoming a pure sine.
+    strings = 2 if 24 <= index <= 36 else 1
+    detunes = (-0.00052, 0.00052) if strings == 2 else (0.0,)
+    partials: list[tuple[float, float, float, float]] = []
+    for m in range(1, MAX_PARTIALS // strings + 1):
         f = freq * m * math.sqrt(1.0 + stiffness * m * m)
-        if f > rate / 2 - 150:
+        if f > rate / 2 - 100:
             break
-        amp = m ** -1.25
-        decay = (1.55 + 1.35 * (index / 60.0)) * (1.0 + 0.42 * (m - 1))
-        if m <= 3:
-            partials.append((f * (1.0 - detune), amp * 0.5, decay))
-            partials.append((f * (1.0 + detune), amp * 0.5, decay))
-        else:
-            partials.append((f, amp, decay))
-    norm = sum(a for _f, a, _d in partials) or 1.0
+        amp = m ** -1.30
+        amp *= 1.0 + 0.15 * math.exp(-((m - 2.2) / 1.8) ** 2)   # a little presence
+        # Higher partials are damped faster; bass notes ring longer than treble.
+        decay = (1.15 + 1.25 * (index / 60.0)) * (1.0 + 0.38 * (m - 1) ** 0.9)
+        for d in detunes:
+            partials.append((f * (1.0 + d), amp / len(detunes), decay, rng.uniform(0, 2 * math.pi)))
     hammer = _hammer(rate, index)
-    buf = array("h", bytes(2 * n))
+    out = [0.0] * n
     two_pi = 2 * math.pi
-    fade_from = max(0, n - int(rate * 0.02))
+    fade_from = max(0, n - int(rate * 0.035))
     fade_span = max(1, n - 1 - fade_from)
     for i in range(n):
         t = i / rate
+        # A bright prompt sound right after the hammer, then the mellow sustain.
+        prompt = 0.66 + 0.34 * math.exp(-t * 24.0)
         v = 0.0
-        for f, a, d in partials:
-            v += a * math.exp(-d * t) * math.sin(two_pi * f * t)
+        for f, a, d, phase in partials:
+            v += a * math.exp(-d * t) * math.sin(two_pi * f * t + phase)
+        v *= prompt
         if i < len(hammer):
-            v += hammer[i] * 0.16
+            v += hammer[i] * 0.10
         if i < attack:
             v *= i / attack
         if i >= fade_from:
             v *= (n - 1 - i) / fade_span
-        buf[i] = int(v / norm * NOTE_PEAK)
-    return buf
+        out[i] = v
+    peak = max(max(out), -min(out), 1e-9)
+    scale = NOTE_PEAK / peak
+    return array("h", (int(s * scale) for s in out))
 
 
 def render_click(accent: bool = False, rate: int = RATE) -> array:
     """A short woodblock-like click (higher and louder when ``accent``)."""
     freq, amp = (1700.0, 15000) if accent else (1100.0, 10000)
-    n = int(rate * 0.035)
-    return array("h", [int(amp * math.exp(-i / rate * 120) * math.sin(2 * math.pi * freq * i / rate))
-                       for i in range(n)])
+    n = max(1, int(rate * 0.030))
+    out = array("h", bytes(2 * n))
+    rng = random.Random(17 if accent else 11)
+    for i in range(n):
+        t = i / rate
+        env = math.exp(-t * 150.0)
+        v = (math.sin(2 * math.pi * freq * t) + 0.35 * math.sin(2 * math.pi * freq * 1.47 * t))
+        v += rng.uniform(-0.25, 0.25) * math.exp(-t * 700.0)
+        out[i] = int(amp * env * v / 1.35)
+    return out
 
 
 def render_metronome_loop(bpm: float, beats: int, rate: int = RATE) -> array:
@@ -129,11 +159,70 @@ def _soft_clip(sample: float) -> int:
     return int(sample)
 
 
-class _Voice:
-    __slots__ = ("buf", "pos", "fade")
+class _Comb:
+    __slots__ = ("buf", "idx", "store")
 
-    def __init__(self, buf: array) -> None:
-        self.buf, self.pos, self.fade = buf, 0, -1       # fade >= 0: samples left in a fade-out
+    def __init__(self, size: int) -> None:
+        self.buf = [0.0] * max(1, size)
+        self.idx = 0
+        self.store = 0.0
+
+
+class _AllPass:
+    __slots__ = ("buf", "idx")
+
+    def __init__(self, size: int) -> None:
+        self.buf = [0.0] * max(1, size)
+        self.idx = 0
+
+
+class _Reverb:
+    """A small, warm room around the piano (Schroeder combs + all-passes, mono)."""
+
+    def __init__(self, rate: int) -> None:
+        self._combs = [_Comb(int(rate * ms / 1000)) for ms in (29.7, 37.1, 41.1, 43.7)]
+        self._aps = [_AllPass(int(rate * ms / 1000)) for ms in (5.0, 1.7)]
+        self._feedback = 0.72
+        self._damp = 0.28
+        self._ap_gain = 0.5
+
+    def reset(self) -> None:
+        for c in self._combs:
+            c.buf = [0.0] * len(c.buf)
+            c.idx = 0
+            c.store = 0.0
+        for a in self._aps:
+            a.buf = [0.0] * len(a.buf)
+            a.idx = 0
+
+    def step(self, x: float) -> float:
+        wet = 0.0
+        for c in self._combs:
+            y = c.buf[c.idx]
+            c.store = y * (1.0 - self._damp) + c.store * self._damp
+            c.buf[c.idx] = x + c.store * self._feedback
+            c.idx = (c.idx + 1) % len(c.buf)
+            wet += y
+        y = wet * 0.25 * (1.0 - self._feedback)   # keep the room under the dry piano
+        for a in self._aps:
+            buf = a.buf[a.idx]
+            out = buf - y
+            a.buf[a.idx] = y + buf * self._ap_gain
+            a.idx = (a.idx + 1) % len(a.buf)
+            y = out
+        return y
+
+
+class _Voice:
+    __slots__ = ("buf", "pos", "release_start", "release_len", "key", "gain")
+
+    def __init__(self, buf: array, key: str | None = None, gain: float = 1.0) -> None:
+        self.buf = buf
+        self.pos = 0
+        self.release_start = -1          # absolute sample position; -1 means ring to the end
+        self.release_len = 1
+        self.key = key
+        self.gain = min(1.5, max(0.0, gain))
 
 
 class Mixer:
@@ -142,9 +231,12 @@ class Mixer:
     def __init__(self, rate: int = RATE) -> None:
         self.rate = rate
         self.volume = 0.8
+        self.note_seconds = DEFAULT_HOLD_S
         self._voices: list[_Voice] = []
         self._bank: dict[int, array] = {}
         self._clicks = {False: render_click(False, rate), True: render_click(True, rate)}
+        self._reverb = _Reverb(rate)
+        self._reverb_tail = 0
         self._lock = threading.Lock()
         self._bank_lock = threading.Lock()
         self._generation = 0                  # changes when the device sample rate changes
@@ -163,6 +255,8 @@ class Mixer:
             self.rate = rate
             self._generation += 1
             self._voices.clear()
+            self._reverb = _Reverb(rate)
+            self._reverb_tail = 0
             with self._bank_lock:
                 self._bank.clear()
             self._clicks = {False: render_click(False, rate), True: render_click(True, rate)}
@@ -211,13 +305,26 @@ class Mixer:
 
         threading.Thread(target=run, name="synth-warmup", daemon=True).start()
 
-    def note_on(self, ch: str) -> bool:
-        """Start the note for key ``ch``; ``False`` if it is not one of the 61 piano keys."""
+    def note_on(self, ch: str, hold_seconds: float | None = None, gain: float = 1.0) -> bool:
+        """Start key ``ch`` gated to ``hold_seconds``; ``False`` if it is not a piano key.
+
+        Preview passes the current step length so a fast song is articulated
+        instead of every note ringing for two seconds and blurring the rhythm.
+        """
         index = _INDEX.get(ch)
         if index is None:
             return False
-        voice = _Voice(self._note(index))
+        hold = self.note_seconds if hold_seconds is None else hold_seconds
+        hold = min(8.0, max(0.03, float(hold)))
+        voice = _Voice(self._note(index), ch, gain)
         with self._lock:
+            # Re-striking the same key damps the old string, like a piano jack.
+            for old in self._voices:
+                if old.key == ch and (old.release_start < 0 or old.release_start > old.pos):
+                    old.release_start = old.pos
+                    old.release_len = max(1, int(self.rate * 0.025))
+            voice.release_start = max(int(hold * self.rate), int(self.rate * 0.03))
+            voice.release_len = max(1, int(self.rate * RELEASE_S))
             self._voices.append(voice)
             self._make_room()
         return True
@@ -234,15 +341,19 @@ class Mixer:
             return
         fade = max(1, int(self.rate * 0.012))
         for old in self._voices[:overflow]:
-            if old.fade < 0:
-                old.fade = fade
+            if old.release_start < 0 or old.release_start >= old.pos:
+                old.release_start = old.pos
+                old.release_len = fade
 
     def all_off(self, fade_ms: float = 12.0) -> None:
         """Silence every voice with a very short fade (no click)."""
         n = max(1, int(self.rate * fade_ms / 1000))
         with self._lock:
             for v in self._voices:
-                v.fade = n if v.fade < 0 else min(v.fade, n)
+                v.release_start = v.pos
+                v.release_len = n
+            self._reverb.reset()
+            self._reverb_tail = 0
 
     def voice_count(self) -> int:
         with self._lock:
@@ -279,25 +390,26 @@ class Mixer:
 
     def read(self, count: int) -> bytes:
         """``count`` samples of mixed audio as little-endian int16 bytes."""
-        acc = [0] * count
+        acc = [0.0] * count
         any_audio = False
         with self._lock:
             keep: list[_Voice] = []
             for v in self._voices:
-                chunk = v.buf[v.pos:v.pos + count]
-                if not chunk:
+                start = v.pos
+                if start >= len(v.buf):
                     continue
-                if v.fade >= 0:                          # fade-out ramp
-                    total = max(1, v.fade)
-                    chunk = array("h", [int(s * max(0.0, (v.fade - i) / total)) for i, s in enumerate(chunk)])
-                    v.fade -= len(chunk)
-                    if v.fade <= 0:
-                        continue
-                for i, s in enumerate(chunk):
-                    acc[i] += s
+                end = min(len(v.buf), start + count)
+                if v.release_start >= 0:
+                    end = min(end, v.release_start + v.release_len)
+                if end <= start:
+                    continue
+                rs, rl = v.release_start, max(1, v.release_len)
+                for i in range(start, end):
+                    gain = 1.0 - (i - rs) / rl if rs >= 0 and i >= rs else 1.0
+                    acc[i - start] += v.buf[i] * gain * v.gain
+                v.pos = end
                 any_audio = True
-                v.pos += len(chunk)
-                if v.pos < len(v.buf):
+                if v.pos < len(v.buf) and not (rs >= 0 and v.pos >= rs + rl):
                     keep.append(v)
             self._voices = keep
             if self._metro_on and self._metro_loop:
@@ -305,6 +417,11 @@ class Mixer:
                 for i in range(count):
                     acc[i] += loop[(pos + i) % n]
                 self._metro_pos = (pos + count) % n
+                any_audio = True
+            if any_audio or self._reverb_tail > 0:
+                for i in range(count):
+                    acc[i] = acc[i] * 0.92 + self._reverb.step(acc[i]) * 0.18
+                self._reverb_tail = int(self.rate * 0.8) if any_audio else max(0, self._reverb_tail - count)
                 any_audio = True
         if not any_audio:
             return bytes(2 * count)
@@ -326,13 +443,29 @@ _LITTLE = array("h", [1]).tobytes() == b"\x01\x00"
 class SynthBackend:
     """Input backend that plays the keys as sound (Preview mode). It never sends a key anywhere."""
 
+    _STEP_GAINS = (1.0, 0.94, 0.98, 0.91, 0.96)
+
     def __init__(self, mixer: Mixer) -> None:
         self.mixer = mixer
+        self.note_seconds = DEFAULT_HOLD_S
+        self._new_step = True
+        self._steps = 0
+        self._step_gain = 1.0
+
+    def set_note_seconds(self, seconds: float) -> None:
+        """Gate following notes to 92% of the engine's current step."""
+        self.note_seconds = min(8.0, max(0.03, float(seconds) * 0.92))
+        self._step_gain = self._STEP_GAINS[self._steps % len(self._STEP_GAINS)]
+        self._steps += 1
+        self._new_step = True
 
     def key_down(self, ch: str) -> bool:
         if ch not in KEYMAP:
             return False
-        self.mixer.note_on(ch)
+        # The first note of a step leads; the rest of its chord sits slightly back.
+        gain = self._step_gain if self._new_step else 0.88
+        self._new_step = False
+        self.mixer.note_on(ch, self.note_seconds, gain)
         return True
 
     def key_up(self, ch: str) -> None:          # notes ring out on their own, like a piano
@@ -352,6 +485,11 @@ class SwitchBackend:
     @property
     def _active(self) -> InputBackend:
         return self.preview if self.use_preview else self.real
+
+    def set_note_seconds(self, seconds: float) -> None:
+        setter = getattr(self.preview, "set_note_seconds", None)
+        if callable(setter):
+            setter(seconds)
 
     def key_down(self, ch: str) -> bool:
         return self._active.key_down(ch)
@@ -391,10 +529,10 @@ if _HAVE_QT_AUDIO:
             return True
 
         def bytesAvailable(self) -> int:  # noqa: N802
-            return 16384 + super().bytesAvailable()
+            return MAX_PULL_FRAMES * 2 + super().bytesAvailable()
 
         def readData(self, maxlen: int) -> bytes:  # noqa: N802
-            return self._mixer.read(max(1, maxlen // 2))
+            return self._mixer.read(pull_frames(maxlen))
 
         def writeData(self, data) -> int:  # noqa: N802
             return 0
