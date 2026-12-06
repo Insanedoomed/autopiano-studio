@@ -18,16 +18,16 @@ V1.3.2 is a small follow-up to the V1.3 import fix. Songs added with **Add songs
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio-Setup.exe` | SIZE_SETUP | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
-| `AutoPianoStudio-portable.zip` | SIZE_PORTABLE | The same app as a folder; starts faster and is friendlier to antivirus. |
-| `AutoPianoStudio.exe` | SIZE_EXE | One file; download, double-click, and accept **Install for this PC**. |
+| `AutoPianoStudio-Setup.exe` | 41,646,278 bytes (39.7 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
+| `AutoPianoStudio-portable.zip` | 62,475,411 bytes (59.6 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
+| `AutoPianoStudio.exe` | 60,581,849 bytes (57.8 MiB) | One file; download, double-click, and accept **Install for this PC**. |
 | `SHA256SUMS.txt` | - | SHA-256 of all three downloads. |
 
 SHA-256:
 
-* `AutoPianoStudio-Setup.exe` `HASH_SETUP`
-* `AutoPianoStudio-portable.zip` `HASH_PORTABLE`
-* `AutoPianoStudio.exe` `HASH_EXE`
+* `AutoPianoStudio-Setup.exe` `1b1e454a80b2dcab33d3cccf8275007615df4fd518bff595f7959256b34abe6d`
+* `AutoPianoStudio-portable.zip` `1b0fd9fc24d6da5a8b55395d55c02f279d765d2ca36551c99042f4d0f3cc926c`
+* `AutoPianoStudio.exe` `717a692743cd0980ce1f9d8ed295a52353258f2c1c89bd512c73e4f16d077a37`
 
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
 code-signed, so SmartScreen may show **More info > Run anyway** once.
