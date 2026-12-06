@@ -461,6 +461,14 @@ class SchedulerTests(unittest.TestCase):
         first_down = next(t for t, kind, _ in backend.log if kind == "down")
         self.assertLessEqual(backend.gates[0][0], first_down)
 
+    def test_the_engine_passes_the_absolute_step_deadline_to_the_synth(self) -> None:
+        st = E.PlaySettings(delay_ms=60, key_hold_ms=0, humanize_on=False, fatigue_on=False,
+                            strum_on=False)
+        backend, _ = self.run_engine("ab", st)
+        self.assertGreaterEqual(len(backend.deadlines), 2)
+        self.assertTrue(all(d is not None for d in backend.deadlines))
+        self.assertAlmostEqual(backend.deadlines[1] - backend.deadlines[0], 0.060, delta=0.015)
+
     def test_exact_tempo_is_metronomic_no_human_jitter(self) -> None:
         st = E.PlaySettings(delay_ms=100, tempo_exact=True, humanize_on=True, humanize_ms=15,
                             fatigue_on=True, strum_on=False)

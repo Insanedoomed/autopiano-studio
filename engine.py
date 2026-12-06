@@ -617,10 +617,12 @@ class RecordingInput:
     def __init__(self) -> None:
         self.log: list[tuple[float, str, str]] = []
         self.gates: list[tuple[float, float]] = []
+        self.deadlines: list[float | None] = []
         self._down: set[str] = set()
 
-    def set_note_seconds(self, seconds: float) -> None:
+    def set_note_seconds(self, seconds: float, deadline: float | None = None) -> None:
         self.gates.append((time.perf_counter(), seconds))
+        self.deadlines.append(deadline)
 
     def key_down(self, ch: str) -> bool:
         if ch not in KEYMAP:
@@ -1124,7 +1126,7 @@ class Engine:
             # start with the previous step's gate.
             setter = getattr(self._input, "set_note_seconds", None)
             if callable(setter):
-                setter(step_period_s(delay_s, body_s, st.tempo_exact))
+                setter(step_period_s(delay_s, body_s, st.tempo_exact), t_next)
             result = self._press_step(ev.keys, st, t_fire, on_first)
             if result is None:
                 return None

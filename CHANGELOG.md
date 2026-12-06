@@ -1,5 +1,17 @@
 # Changelog
 
+## V1.3.5 - 2026-12-06
+
+### Preview notes stop before the next chord
+
+* **No more bleed between steps.** Preview now passes an absolute step deadline to the synth; a
+  chord's notes and their damper end exactly when the next step starts, including strummed and
+  arpeggiated notes that start later in the chord. Notes arriving after the deadline are dropped
+  instead of smearing into the next step.
+* **Very long steps are capped** at 1.25 s of tone (plus the short damper), so a slow sheet no longer
+  holds every note for most of a bar and turns successive chords into a wash.
+* A drier, shorter room and 32 voices keep dense chords clear instead of accumulating.
+
 ## V1.3.4 - 2026-12-06
 
 ### A real piano in Preview, at the right tempo

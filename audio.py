@@ -15,22 +15,31 @@ from __future__ import annotations
 import math
 import random
 import threading
+import time
 from array import array
 
 from engine import CHROMATIC, KEYMAP, InputBackend
 
 RATE = 22050
 LOWEST_HZ = 65.4064                       # C2: key "1", the lowest of the 61 keys
-MAX_VOICES = 24
+MAX_VOICES = 32
 MAX_PULL_FRAMES = 128                    # QAudioSink may ask for 8192; never render that far ahead
 MAX_PARTIALS = 20                         # total sine components per note (strings included)
 NOTE_PEAK = 14000                         # headroom: a chord is caught by the soft limiter
 DEFAULT_HOLD_S = 1.2                      # direct Mixer use outside Preview still rings naturally
-RELEASE_S = 0.09                          # damper fade after the step's gate
+RELEASE_S = 0.09                          # default damper fade; Preview shortens it to fit the step
+MAX_NOTE_S = 1.25                         # long steps stop ringing here instead of jumbling into the next
 MIN_BPM, MAX_BPM = 10.0, 600.0
 _INDEX = {ch: i for i, ch in enumerate(CHROMATIC)}
 _LIMIT = 30000.0                          # above this the mixer compresses, never clips
 _KNEE = 2767.0                            # 30000 + 2767 = 32767
+
+
+def release_gain(i: int, start: int, length: int) -> float:
+    """Damper gain at sample ``i``: 1 at the gate, exactly 0 on the final sample."""
+    if i < start:
+        return 1.0
+    return max(0.0, (start + length - 1 - i) / max(1, length - 1))
 
 
 def pull_frames(maxlen: int) -> int:
@@ -182,8 +191,8 @@ class _Reverb:
     def __init__(self, rate: int) -> None:
         self._combs = [_Comb(int(rate * ms / 1000)) for ms in (29.7, 37.1, 41.1, 43.7)]
         self._aps = [_AllPass(int(rate * ms / 1000)) for ms in (5.0, 1.7)]
-        self._feedback = 0.72
-        self._damp = 0.28
+        self._feedback = 0.65
+        self._damp = 0.30
         self._ap_gain = 0.5
 
     def reset(self) -> None:
@@ -305,26 +314,38 @@ class Mixer:
 
         threading.Thread(target=run, name="synth-warmup", daemon=True).start()
 
-    def note_on(self, ch: str, hold_seconds: float | None = None, gain: float = 1.0) -> bool:
-        """Start key ``ch`` gated to ``hold_seconds``; ``False`` if it is not a piano key.
+    def note_on(self, ch: str, hold_seconds: float | None = None, gain: float = 1.0,
+                release_seconds: float = RELEASE_S, deadline: float | None = None) -> bool:
+        """Start key ``ch``; with ``deadline`` the note and its damper end there.
 
-        Preview passes the current step length so a fast song is articulated
-        instead of every note ringing for two seconds and blurring the rhythm.
+        The envelope is computed after ``_note`` so a cold render cannot push the
+        note past its step.  Returns ``False`` only for a non-piano key; a note
+        arriving after its deadline is dropped rather than smeared into the next step.
         """
         index = _INDEX.get(ch)
         if index is None:
             return False
-        hold = self.note_seconds if hold_seconds is None else hold_seconds
-        hold = min(8.0, max(0.03, float(hold)))
-        voice = _Voice(self._note(index), ch, gain)
+        buf = self._note(index)
+        release_max = min(1.0, max(0.005, float(release_seconds)))
+        if deadline is None:
+            hold = self.note_seconds if hold_seconds is None else hold_seconds
+            hold = min(8.0, max(0.005, float(hold)))
+            release = release_max
+        else:
+            total = min(MAX_NOTE_S + release_max, deadline - time.perf_counter())
+            if total <= 0.002:
+                return True                 # already too late to sound in this step
+            release = min(release_max, max(0.002, total * 0.25))
+            hold = max(0.002, total - release)
+        voice = _Voice(buf, ch, gain)
         with self._lock:
             # Re-striking the same key damps the old string, like a piano jack.
             for old in self._voices:
                 if old.key == ch and (old.release_start < 0 or old.release_start > old.pos):
                     old.release_start = old.pos
                     old.release_len = max(1, int(self.rate * 0.025))
-            voice.release_start = max(int(hold * self.rate), int(self.rate * 0.03))
-            voice.release_len = max(1, int(self.rate * RELEASE_S))
+            voice.release_start = max(int(hold * self.rate), 1)
+            voice.release_len = max(1, int(self.rate * release))
             self._voices.append(voice)
             self._make_room()
         return True
@@ -405,7 +426,7 @@ class Mixer:
                     continue
                 rs, rl = v.release_start, max(1, v.release_len)
                 for i in range(start, end):
-                    gain = 1.0 - (i - rs) / rl if rs >= 0 and i >= rs else 1.0
+                    gain = release_gain(i, rs, rl) if rs >= 0 else 1.0
                     acc[i - start] += v.buf[i] * gain * v.gain
                 v.pos = end
                 any_audio = True
@@ -420,8 +441,8 @@ class Mixer:
                 any_audio = True
             if any_audio or self._reverb_tail > 0:
                 for i in range(count):
-                    acc[i] = acc[i] * 0.92 + self._reverb.step(acc[i]) * 0.18
-                self._reverb_tail = int(self.rate * 0.8) if any_audio else max(0, self._reverb_tail - count)
+                    acc[i] = acc[i] * 0.93 + self._reverb.step(acc[i]) * 0.12
+                self._reverb_tail = int(self.rate * 0.6) if any_audio else max(0, self._reverb_tail - count)
                 any_audio = True
         if not any_audio:
             return bytes(2 * count)
@@ -448,13 +469,19 @@ class SynthBackend:
     def __init__(self, mixer: Mixer) -> None:
         self.mixer = mixer
         self.note_seconds = DEFAULT_HOLD_S
+        self.release_seconds = RELEASE_S
+        self._deadline: float | None = None
         self._new_step = True
         self._steps = 0
         self._step_gain = 1.0
 
-    def set_note_seconds(self, seconds: float) -> None:
-        """Gate following notes to 92% of the engine's current step."""
-        self.note_seconds = min(8.0, max(0.03, float(seconds) * 0.92))
+    def set_note_seconds(self, seconds: float, deadline: float | None = None) -> None:
+        """Fit the following chord into the step: its damper ends exactly at ``deadline``."""
+        step = min(8.0, max(0.03, float(seconds)))
+        release = min(RELEASE_S, max(0.015, step * 0.20))
+        self.release_seconds = release
+        self.note_seconds = min(MAX_NOTE_S, max(0.025, step - release))
+        self._deadline = deadline
         self._step_gain = self._STEP_GAINS[self._steps % len(self._STEP_GAINS)]
         self._steps += 1
         self._new_step = True
@@ -465,7 +492,8 @@ class SynthBackend:
         # The first note of a step leads; the rest of its chord sits slightly back.
         gain = self._step_gain if self._new_step else 0.88
         self._new_step = False
-        self.mixer.note_on(ch, self.note_seconds, gain)
+        self.mixer.note_on(ch, self.note_seconds, gain, self.release_seconds,
+                           deadline=self._deadline)
         return True
 
     def key_up(self, ch: str) -> None:          # notes ring out on their own, like a piano
@@ -486,10 +514,10 @@ class SwitchBackend:
     def _active(self) -> InputBackend:
         return self.preview if self.use_preview else self.real
 
-    def set_note_seconds(self, seconds: float) -> None:
+    def set_note_seconds(self, seconds: float, deadline: float | None = None) -> None:
         setter = getattr(self.preview, "set_note_seconds", None)
         if callable(setter):
-            setter(seconds)
+            setter(seconds, deadline)
 
     def key_down(self, ch: str) -> bool:
         return self._active.key_down(ch)

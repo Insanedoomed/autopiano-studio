@@ -730,6 +730,66 @@ class SynthTests(unittest.TestCase):
         self.assertEqual(audio.pull_frames(2), 1)               # never returns zero frames
         self.assertLessEqual(audio.MAX_PULL_FRAMES, 256)       # < 12 ms at 22.05 kHz
 
+    def test_a_steps_notes_are_silent_when_the_next_step_begins(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(0.20)
+        backend.key_down("a")
+        voice = mixer._voices[-1]
+        end = (voice.release_start + voice.release_len) / 8000.0
+        self.assertAlmostEqual(end, 0.20, places=2)
+
+    def test_every_note_of_a_strummed_chord_ends_at_the_same_step_deadline(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("ab")
+        backend = audio.SynthBackend(mixer)
+        deadline = _time.perf_counter() + 0.30
+        backend.set_note_seconds(0.30, deadline)
+        t0 = _time.perf_counter()
+        backend.key_down("a")
+        first = mixer._voices[-1]
+        _time.sleep(0.05)
+        t1 = _time.perf_counter()
+        backend.key_down("b")
+        second = mixer._voices[-1]
+        end0 = t0 + (first.release_start + first.release_len) / 8000.0
+        end1 = t1 + (second.release_start + second.release_len) / 8000.0
+        self.assertAlmostEqual(end0, deadline, delta=0.02)
+        self.assertAlmostEqual(end1, deadline, delta=0.02)   # strum offset does not bleed
+
+    def test_a_very_long_step_caps_the_note_instead_of_ringing_into_the_next(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(2.0)
+        backend.key_down("a")
+        voice = mixer._voices[-1]
+        end = (voice.release_start + voice.release_len) / 8000.0
+        self.assertLessEqual(end, audio.MAX_NOTE_S + audio.RELEASE_S + 0.001)
+
+    def test_a_long_step_deadline_is_capped_before_the_next_step(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("a")
+        backend = audio.SynthBackend(mixer)
+        deadline = _time.perf_counter() + 2.0
+        backend.set_note_seconds(2.0, deadline)
+        t0 = _time.perf_counter()
+        backend.key_down("a")
+        voice = mixer._voices[-1]
+        end = t0 + (voice.release_start + voice.release_len) / 8000.0
+        self.assertLess(end, deadline)
+        self.assertLessEqual(end - t0, audio.MAX_NOTE_S + audio.RELEASE_S + 0.01)
+
+    def test_a_note_that_arrives_after_its_step_is_dropped(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("a")
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(0.2, _time.perf_counter() - 0.01)
+        backend.key_down("a")
+        self.assertEqual(mixer.voice_count(), 0)
+
     def test_chord_notes_sit_slightly_back_from_the_leading_note(self) -> None:
         mixer = audio.Mixer(rate=8000)
         backend = audio.SynthBackend(mixer)
@@ -749,6 +809,12 @@ class SynthTests(unittest.TestCase):
         self.assertGreater(max(abs(s) for s in start), 1000)
         mixer.read(1200)                                  # 200 ms total: gate + release are over
         self.assertEqual(mixer.voice_count(), 0)
+
+    def test_the_damper_fade_reaches_silence_without_a_last_sample_step(self) -> None:
+        self.assertEqual(audio.release_gain(99, 100, 160), 1.0)     # before the gate
+        self.assertEqual(audio.release_gain(100, 100, 160), 1.0)    # first damper sample
+        self.assertEqual(audio.release_gain(259, 100, 160), 0.0)    # last sample is silent
+
 
     def test_repeated_note_damps_the_old_string(self) -> None:
         mixer = audio.Mixer(rate=8000)
