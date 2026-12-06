@@ -1,5 +1,28 @@
 # Changelog
 
+## V1.2 - 2026-12-06
+
+### A real installed app (and a real uninstall)
+
+* **Install for this PC** turns a downloaded `.exe` or portable folder into a normal per-user
+  Windows app: it is copied to `%LOCALAPPDATA%\Programs\Auto Piano Studio` and gets a **Start menu**
+  entry (so Windows Search lists it as an app), a **Desktop** shortcut, and an entry in
+  **Settings > Apps** with an **Uninstall** button. The first launch offers it once;
+  *Appearance > About and help* has the same **Install for this PC** / **Uninstall** buttons.
+* **Uninstall** removes the program, both shortcuts and the Apps entry, and deliberately keeps every
+  song and setting in `%LOCALAPPDATA%\AutoPianoStudio`. It is also the command Windows runs from
+  Settings > Apps, Start menu search or Control Panel: `AutoPianoStudio.exe --uninstall`
+  (`--quiet` skips the question).
+* Installing and uninstalling are per-user - no administrator prompt - and use the setup's own
+  Apps & Features entry, so an install made with `AutoPianoStudio-Setup.exe` and one made from the
+  single `.exe` are the same app and upgrade in place instead of being listed twice.
+* Portable mode stays portable: a `portable.txt` next to the .exe is never installed, never offered,
+  and keeps its data beside the app.
+* Uninstalling while Auto Piano Studio is open now says so and removes nothing, instead of deleting
+  the entry and leaving a 58 MB program folder behind.
+* *Appearance > About and help* stacks its actions in one column, so every button (including the new
+  **Install for this PC** / **Uninstall**) is reachable at the default 800 px window.
+
 ## V1.1 - 2026-12-06
 
 ### Desktop and opening songs

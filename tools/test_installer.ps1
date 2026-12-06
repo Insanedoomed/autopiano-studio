@@ -79,6 +79,47 @@ try {
         throw "desktop shortcut has the wrong icon"
     }
 
+    # Windows Search and the Start menu read shell:AppsFolder, and their Uninstall
+    # action comes from the Apps & Features entry above. Skip (do not fail) when
+    # the runner has no shell to ask.
+    try {
+        $appsFolder = (New-Object -ComObject Shell.Application).Namespace("shell:AppsFolder")
+        $items = @($appsFolder.Items())
+    } catch {
+        $items = @()
+        Write-Warning "shell:AppsFolder is unavailable here; skipping the Start menu check"
+    }
+    if ($items.Count -gt 0) {
+        # The shell indexes a new Start menu shortcut asynchronously; give it a
+        # few seconds, then fail: this is the surface the user actually sees.
+        $shellItem = $null
+        for ($i = 0; $i -lt 20 -and -not $shellItem; $i++) {
+            try {
+                $appsFolder = (New-Object -ComObject Shell.Application).Namespace("shell:AppsFolder")
+                $shellItem = @($appsFolder.Items() | Where-Object { $_.Path -eq $exe }) |
+                    Select-Object -First 1
+            } catch {
+                Write-Warning "shell:AppsFolder stopped answering; skipping the Start menu check"
+                break
+            }
+            if (-not $shellItem) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($shellItem) {
+            $verbs = @($shellItem.Verbs() | ForEach-Object { $_.Name })
+            Write-Host "shell_verbs=$($verbs -join ', ')"
+            if (($verbs -join "|") -notmatch "Uninstall") {
+                throw "the Start menu entry has no Uninstall action"
+            }
+        } elseif ($env:GITHUB_ACTIONS -eq "true") {
+            # A hosted runner has no interactive Explorer session, so its app
+            # database is not the one the user sees. Everywhere else this is a
+            # real failure: Search must be able to find the app it installed.
+            Write-Warning "the runner has no shell app database; skipping the Search entry check"
+        } else {
+            throw "the app never appeared in shell:AppsFolder (Windows Search / the Start menu)"
+        }
+    }
+
     $versionFile = Join-Path $env:TEMP "ap-installed-version.txt"
     $v = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput $versionFile
     Get-Content $versionFile

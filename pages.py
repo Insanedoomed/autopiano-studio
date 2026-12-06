@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
 
@@ -56,12 +56,43 @@ def scale_choice_index(value: str | float) -> int:
 # --------------------------------------------------------------------------
 
 
-def _scroll(inner: QWidget, horizontal: bool = False) -> QScrollArea:
+class _FitText(QObject):
+    """Caps wrapped labels at the visible width of their page.
+
+    The appearance page is wider than the default 800 px window (the theme grid
+    and the Layout/HUD cards), so a wrapped label inside it would lay out
+    against the full page width and run past the right edge, where only
+    sideways scrolling could reach it. Following the viewport keeps the text
+    readable where it starts.
+    """
+
+    def __init__(self, viewport: QWidget, labels: tuple[QLabel, ...], margin: int = 24) -> None:
+        super().__init__(viewport)
+        self._viewport = viewport
+        self._labels = labels
+        self._margin = margin
+        viewport.installEventFilter(self)
+        self._apply()
+
+    def _apply(self) -> None:
+        limit = max(200, self._viewport.width() - self._margin)
+        for label in self._labels:
+            label.setMaximumWidth(limit)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._viewport and event.type() == QEvent.Type.Resize:
+            self._apply()
+        return False
+
+
+def _scroll(inner: QWidget, horizontal: bool = False,
+            fit: tuple[QLabel, ...] = ()) -> QScrollArea:
     """A vertical page/drawer scroll area, with an optional horizontal fallback.
 
     Horizontal scrolling is off by default (nothing should need it), but the
     narrow Play drawer and main editor turn it on as-needed so a larger font or
-    label can never make the right edge unreachable again.
+    label can never make the right edge unreachable again. ``fit`` labels are
+    additionally kept inside the visible width, so wide pages stay readable.
     """
     area = QScrollArea()
     area.setWidgetResizable(True)
@@ -69,6 +100,8 @@ def _scroll(inner: QWidget, horizontal: bool = False) -> QScrollArea:
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if horizontal
                                       else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(inner)
+    if fit:
+        _FitText(area.viewport(), fit)
     return area
 
 
@@ -562,17 +595,21 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
 
     about = Card("About and help", icon="note", collapsible=True, key="about")
     win.about_version = _label(version.version_text(), "rowtitle")
+    win.about_version.setWordWrap(True)     # a long version line must not widen the card
     about.add(win.about_version)
     win.about_author = _label(f"Owner and publisher: {version.AUTHOR}", "hint")
     about.add(win.about_author)
     win.about_folder = _label(paths.describe(), "hint")
     win.about_folder.setWordWrap(True)
     about.add(win.about_folder)
-    # Two columns, not one row: five wide buttons overflowed the page at the
-    # default 800 px window, and the page has no horizontal scrolling.
-    ar = QGridLayout()
-    ar.setHorizontalSpacing(manager.metrics.sp(1))
-    ar.setVerticalSpacing(manager.metrics.sp(1))
+    win.install_state = _label("", "hint")
+    win.install_state.setWordWrap(True)
+    about.add(win.install_state)
+    # One action per row, left-aligned: a two-column grid kept its natural width
+    # (the labels are wide) and the right column sat outside the page at the
+    # default 800 px window, where the page cannot scroll sideways.
+    ar = QVBoxLayout()
+    ar.setSpacing(manager.metrics.sp(1))
     win.update_check_btn = Button("Check for updates", "refresh")
     win.update_check_btn.setToolTip("Opens the Releases page in your browser (this app never updates itself)")
     win.update_check_btn.clicked.connect(win.check_for_updates)
@@ -584,18 +621,29 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     win.desktop_shortcut_btn = Button("Create desktop shortcut", "save")
     win.desktop_shortcut_btn.setToolTip("Puts a shortcut to this copy of Auto Piano Studio on your Desktop")
     win.desktop_shortcut_btn.clicked.connect(win.create_desktop_shortcut)
+    win.install_btn = Button("Install for this PC", "save")
+    win.install_btn.setToolTip("Copies the app to your user folder and adds it to the Start menu and "
+                               "to Settings > Apps, with an Uninstall button")
+    win.install_btn.clicked.connect(win.install_for_this_pc)
+    win.uninstall_btn = Button("Uninstall", "trash", variant="danger")
+    win.uninstall_btn.setToolTip("Removes the installed program and its shortcuts; your songs and "
+                                 "settings stay")
+    win.uninstall_btn.clicked.connect(win.uninstall_for_this_pc)
     win.welcome_btn = Button("Show welcome", variant="ghost")
     win.welcome_btn.clicked.connect(lambda: win.maybe_welcome(force=True))
-    for index, button in enumerate((win.update_check_btn, win.diag_copy_btn,
-                                    win.folder_open_btn, win.desktop_shortcut_btn)):
-        ar.addWidget(button, index // 2, index % 2)
-    ar.addWidget(win.welcome_btn, 2, 0, 1, 2)
-    ar.setColumnStretch(0, 1)
-    ar.setColumnStretch(1, 1)
+    for button in (win.update_check_btn, win.diag_copy_btn, win.folder_open_btn,
+                   win.desktop_shortcut_btn, win.install_btn, win.uninstall_btn,
+                   win.welcome_btn):
+        ar.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
     about.add(ar)
     v.addWidget(_remember(win, about))
     v.addStretch(1)
-    return _scroll(host)
+    # The theme grid and the Layout/HUD cards make this page wider than a
+    # default window. The text follows the viewport so it is readable without
+    # scrolling, and the horizontal bar reaches the rest of the page.
+    return _scroll(host, horizontal=True,
+                   fit=(win.about_version, win.about_author, win.about_folder,
+                        win.install_state))
 
 
 # --------------------------------------------------------------------------

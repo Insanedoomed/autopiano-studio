@@ -24,6 +24,7 @@ from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QVBoxLayout, QWidget)
 
+import app_install
 import categories as cat
 import engine as eng
 import focus_guard
@@ -220,6 +221,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.stack.addWidget(pages.build_studio_page(self))
         self.stack.addWidget(pages.build_appearance_page(self))
         self.stack.addWidget(pages.build_hotkeys_page(self))
+        self.refresh_install_state()          # the About card's Install/Uninstall state
         content.addWidget(self.stack, 1)
         outer.addLayout(content, 1)
 
@@ -1355,6 +1357,111 @@ class MainWindow(Phase3Mixin, QMainWindow):
         ok, message = shortcut.create_desktop_shortcut()
         self._set_diag(message)
         return ok
+
+    # ------------------------------------------------------------- installed app
+
+    def refresh_install_state(self) -> None:
+        """Describe (and enable) Install / Uninstall for this copy of the app."""
+        info = app_install.installed()
+        installed = bool(info and info.exe.is_file())
+        self.install_btn.setEnabled(app_install.can_install() and not installed)
+        self.uninstall_btn.setEnabled(installed)
+        if not paths.is_frozen():
+            text = ("Running from source: installing is for the packaged Windows build (the .exe "
+                    "or the portable folder).")
+        elif paths.portable():
+            text = ("Portable mode (portable.txt next to the app): nothing is installed. Delete "
+                    "its folder to remove it.")
+        elif installed:
+            text = (f"Installed for this PC in {info.location}. Windows lists it in the Start menu "
+                    "and in Settings > Apps, where it can be uninstalled.")
+        else:
+            text = (f"This copy runs from {paths.exe_dir()}. Install it for this PC to add a Start "
+                    "menu entry and an Uninstall button in Settings > Apps.")
+        self.install_state.setText(text)
+
+    def install_for_this_pc(self, confirm: bool = True) -> bool:
+        """Copy this packaged build into place and register it as an installed app."""
+        info = app_install.installed()
+        if info is not None and info.exe.is_file():
+            self._set_diag(f"{version.APP_NAME} is already installed in {info.location}")
+            return True
+        if confirm:
+            answer = QMessageBox.question(
+                self, f"Install {version.APP_NAME}",
+                f"Install {version.APP_NAME} for this PC?\n\n"
+                f"It is copied to:\n{app_install.target_dir()}\n\n"
+                "You get a Start menu entry (so Windows Search finds it) and an entry in "
+                "Settings > Apps with an Uninstall button. Your songs and settings are not moved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok, message = app_install.install()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._set_diag(message)
+        self.refresh_install_state()
+        if not ok:
+            QMessageBox.warning(self, f"Could not install {version.APP_NAME}", message)
+        else:
+            QMessageBox.information(self, f"{version.APP_NAME} is installed", message)
+        return ok
+
+    def uninstall_for_this_pc(self) -> bool:
+        """Remove the installed program; songs and settings stay where they are."""
+        info = app_install.installed()
+        if info is None:
+            self._set_diag("Nothing to uninstall: this copy is not installed for this PC.")
+            self.refresh_install_state()
+            return False
+        answer = QMessageBox.question(
+            self, f"Uninstall {version.APP_NAME}",
+            f"Uninstall {version.APP_NAME} from this PC?\n\n"
+            f"The program in {info.location} and its shortcuts are removed. "
+            f"Your songs and settings stay in {self._folder}.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        inside = app_install.running_from_install()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            # This window *is* the running copy (and holds the single-instance
+            # lock), so there can be no other copy for the check to protect.
+            ok, message = app_install.uninstall(allow_running_self=True)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._set_diag(message)
+        self.refresh_install_state()
+        if not ok:
+            QMessageBox.warning(self, "Could not uninstall", message)
+            return False
+        QMessageBox.information(self, f"{version.APP_NAME} was uninstalled", message)
+        if inside:
+            QApplication.quit()          # the folder is deleted after this process exits
+        return True
+
+    def maybe_offer_install(self) -> bool:
+        """Offer once to turn this downloaded copy into a normal installed app."""
+        if not app_install.can_install() or app_install.is_installed():
+            return False
+        if self._prefs.flag(app_install.OFFER_KEY):
+            return False
+        self._prefs.set_flag(app_install.OFFER_KEY, True)   # asked once, never nagged about
+        answer = QMessageBox.question(
+            self, f"Install {version.APP_NAME}?",
+            f"Make {version.APP_NAME} a normal Windows app?\n\n"
+            "Windows will list it in the Start menu (so Search finds it) and in Settings > Apps, "
+            "where it can be uninstalled like any other program.\n\n"
+            f"Your songs and settings stay in:\n{self._folder}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        return self.install_for_this_pc(confirm=False)
 
     def check_for_updates(self) -> bool:
         """Open the Releases page (manual check only; the app never updates itself)."""

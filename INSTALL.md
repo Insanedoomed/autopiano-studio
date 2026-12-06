@@ -19,12 +19,15 @@ them. There is no service, driver or internet access. Windows 10 or 11, 64-bit.
 
 The installer is recommended, but the app still runs without one:
 
-* **`AutoPianoStudio.exe`** - one file; download and double-click. The first launch adds the
-  **Auto Piano Studio** Desktop shortcut automatically. **Appearance > About and help > Create desktop
-  shortcut** recreates it.
+* **`AutoPianoStudio.exe`** - one file; download and double-click. The first launch offers to
+  **install it for this PC**: it is copied to `%LOCALAPPDATA%\Programs\Auto Piano Studio` and gets a
+  Start Menu entry, a Desktop shortcut and an entry in **Settings > Apps** with an **Uninstall**
+  button. **Appearance > About and help** has the same **Install for this PC** / **Uninstall** buttons
+  (and **Create desktop shortcut** recreates the Desktop one). `AutoPianoStudio.exe --install` does it
+  from a terminal.
 * **`AutoPianoStudio-portable.zip`** - unzip it anywhere and run `AutoPianoStudio.exe`; starts faster
-  and antivirus products are friendlier to it. It also creates the Desktop shortcut on first launch,
-  and the **Create desktop shortcut** button works there.
+  and antivirus products are friendlier to it. It offers the same install on first launch. Add an
+  empty `portable.txt` next to the .exe to skip the offer and keep everything beside it.
 
 ### SmartScreen and antivirus
 
@@ -72,11 +75,15 @@ that holds `main.py` into the new data folder (nothing is moved or deleted; name
 
 ### Uninstalling
 
-Open **Settings > Apps > Installed apps > Auto Piano Studio > Uninstall** (or use the Start Menu
-shortcut). The uninstaller removes the program and both shortcuts but deliberately leaves
-`%LOCALAPPDATA%\AutoPianoStudio` so your songs and settings are not lost. Delete that folder yourself
-if you want a completely clean removal. The standalone build is uninstalled by deleting the .exe (or
-unzipped folder).
+Open **Settings > Apps > Installed apps > Auto Piano Studio > Uninstall**, or right-click **Auto Piano
+Studio** in Windows Search / the Start menu and choose **Uninstall**, or use **Appearance > About and
+help > Uninstall** inside the app. The program, its Desktop and Start Menu shortcuts and its Apps
+entry are removed; `%LOCALAPPDATA%\AutoPianoStudio` is deliberately left alone so your songs and
+settings are not lost. Delete that folder yourself if you want a completely clean removal.
+
+The standalone/portable build uninstalls the same way once you accepted **Install for this PC** on its
+first launch; `AutoPianoStudio.exe --uninstall` does it from a terminal (`--uninstall --quiet` skips the
+confirmation). If you never installed it, just delete the .exe (or the unzipped folder).
 
 ## From source (developers)
 

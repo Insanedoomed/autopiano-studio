@@ -87,6 +87,11 @@ def _temp_dir() -> Path:
     return Path(tempfile.gettempdir()) / APP_ID
 
 
+def installed_data_dir() -> Path:
+    """The per-user folder an installed copy uses (no portable marker, no probing)."""
+    return _local_appdata() or _temp_dir()
+
+
 def is_writable(folder: Path) -> bool:
     """True if ``folder`` can be created and a file written into it."""
     try:

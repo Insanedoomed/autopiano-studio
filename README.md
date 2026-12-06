@@ -31,12 +31,15 @@ entry. Keep *Create a desktop shortcut* ticked during setup, then just double-cl
 | File | What it is |
 |------|------------|
 | `AutoPianoStudio-Setup.exe` | **Recommended.** Installs the app for you and creates Desktop + Start Menu shortcuts. No administrator rights. |
-| `AutoPianoStudio.exe` | No install: one file, download, double-click, done. |
+| `AutoPianoStudio.exe` | One file: download, double-click, done. It offers **Install for this PC** on first launch. |
 | `AutoPianoStudio-portable.zip` | The same app as a folder: starts faster and antivirus products are friendlier to it. Unzip anywhere and run `AutoPianoStudio.exe`. |
 | `SHA256SUMS.txt` | Checksums, if you want to verify the downloads. |
 
-The standalone `.exe` and portable folder also **create the Desktop shortcut on first launch** if it
-is missing. **Appearance > About and help > Create desktop shortcut** recreates it any time.
+The standalone `.exe` and portable folder also offer **Install for this PC** on first launch: they
+copy themselves to `%LOCALAPPDATA%\Programs\Auto Piano Studio` and get a **Start menu** entry, a
+**Desktop** shortcut and an entry in **Settings > Apps**, so Windows Search lists the app and its
+**Uninstall** button works exactly like a setup install. *Appearance > About and help* has the same
+**Install for this PC** / **Uninstall** buttons, and never moves your songs or settings.
 
 Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Python.
 

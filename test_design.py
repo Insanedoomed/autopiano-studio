@@ -1343,9 +1343,10 @@ class WindowShellTests(WindowTestCase):
         self.assertGreaterEqual(pos.y(), 0)
         self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
 
-    def test_about_shortcut_button_fits_the_default_window(self) -> None:
-        # Regression: five buttons in one row were wider than the page and the
-        # page has no horizontal scrolling, hiding the new shortcut action.
+    def test_about_text_stays_inside_a_narrow_window(self) -> None:
+        # The theme grid and the Layout/HUD cards make this page wider than the
+        # default 800 px window. The text follows the viewport, so the install
+        # explanation is readable without scrolling sideways at all.
         win = self.make()
         win.show_initial()
         win.show_page(3)
@@ -1353,16 +1354,45 @@ class WindowShellTests(WindowTestCase):
         about = next(card for card in win.findChildren(Card) if card.key == "about")
         about.set_collapsed(False, animate=False)
         area = win.stack.currentWidget()
-        button = win.desktop_shortcut_btn
+        win.resize(800, 800)
+        self.pump(5)
+        viewport = area.viewport().width()
+        for label in (win.about_version, win.about_author, win.about_folder, win.install_state):
+            self.assertTrue(label.text(), label)
+            self.assertLessEqual(label.width(), viewport)
+            pos = label.mapTo(area.viewport(), QPoint(0, 0))
+            self.assertGreaterEqual(pos.x(), 0)
+            self.assertLessEqual(pos.x() + label.width(), viewport + 1,
+                                 label.text()[:40])
+            self.assertGreater(label.height(), 0)
+        self.assertGreater(area.horizontalScrollBar().maximum(), 0,
+                           "the rest of the page stays reachable")
+
+    def test_about_actions_fit_the_default_window(self) -> None:
+        # Regression: the About buttons sat in a two-column grid whose natural
+        # width was wider than the page, so the right column was unreachable at
+        # the default 800 px window (the page cannot scroll sideways).
+        win = self.make()
+        win.show_initial()
+        win.show_page(3)
+        self.pump(5)
+        about = next(card for card in win.findChildren(Card) if card.key == "about")
+        about.set_collapsed(False, animate=False)
+        area = win.stack.currentWidget()
+        buttons = (win.update_check_btn, win.diag_copy_btn, win.folder_open_btn,
+                   win.desktop_shortcut_btn, win.install_btn, win.uninstall_btn,
+                   win.welcome_btn)
         for width in (800, 1200):
             win.resize(width, 800)
             self.pump(5)
-            area.ensureWidgetVisible(button)
-            self.pump(5)
-            self.assertTrue(button.isVisible())
-            pos = button.mapTo(area.viewport(), QPoint(0, 0))
-            self.assertGreaterEqual(pos.x(), 0, width)
-            self.assertLessEqual(pos.x() + button.width(), area.viewport().width(), width)
+            for button in buttons:
+                area.ensureWidgetVisible(button)
+                self.pump(5)
+                self.assertTrue(button.isVisible(), (width, button.text()))
+                pos = button.mapTo(area.viewport(), QPoint(0, 0))
+                self.assertGreaterEqual(pos.x(), 0, (width, button.text()))
+                self.assertLessEqual(pos.x() + button.width(), area.viewport().width(),
+                                     (width, button.text()))
 
     def test_layout_modes_switch_and_are_remembered(self) -> None:
         win = self.make()

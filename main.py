@@ -15,6 +15,8 @@ Command line::
     AutoPianoStudio.exe --selftest      headless smoke test, exit 0/1
     AutoPianoStudio.exe --safe-mode     no hotkeys, no tray (always opens)
     AutoPianoStudio.exe --version       print the version
+    AutoPianoStudio.exe --install       install this copy for the current user, then exit
+    AutoPianoStudio.exe --uninstall     remove the installed app; songs and settings stay
     AutoPianoStudio.exe song.txt        open/import a song file on launch
 """
 
@@ -28,6 +30,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+import app_install
 import paths
 import prefs as prefs_mod
 import safety
@@ -272,9 +275,68 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="run the headless self test and exit 0/1")
     parser.add_argument("--safe-mode", action="store_true",
                         help="start without global hotkeys and without the tray icon")
+    parser.add_argument("--install", action="store_true",
+                        help="install this packaged copy for the current user, then exit")
+    parser.add_argument("--uninstall", action="store_true",
+                        help="remove the installed program and shortcuts, keeping songs and settings")
+    parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("files", nargs="*", help=argparse.SUPPRESS)
     known, _rest = parser.parse_known_args(argv)
     return known
+
+
+def attach_console() -> None:
+    """Give a windowed .exe a stdout/stderr when it was started from a terminal.
+
+    The release builds have no console of their own, so ``--version``, ``--install``
+    and ``--uninstall`` would otherwise print nowhere. Explorer launches have no
+    parent console to attach to, so this is a no-op there.
+    """
+    if sys.platform != "win32" or sys.stdout is not None:
+        return
+    try:
+        import ctypes
+        if not ctypes.windll.kernel32.AttachConsole(0xFFFFFFFF):   # ATTACH_PARENT_PROCESS
+            return
+        sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+    except (OSError, AttributeError):
+        pass
+
+
+def uninstall_app(quiet: bool = False) -> int:
+    """Remove the installed copy (``--uninstall``; Settings > Apps runs the same command)."""
+    if not quiet:
+        app = QApplication.instance() or QApplication(sys.argv)
+        app.setApplicationName(version.APP_NAME)
+        app.setStyle("Fusion")
+    info = app_install.installed()
+    if info is None:
+        message = f"{version.APP_NAME} is not installed for this user."
+        if quiet:
+            print(message, file=sys.stderr)
+        else:
+            QMessageBox.information(None, f"Uninstall {version.APP_NAME}", message)
+        return 1
+    if quiet:
+        ok, message = app_install.uninstall()
+        print(message, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    answer = QMessageBox.question(
+        None, f"Uninstall {version.APP_NAME}",
+        f"Uninstall {version.APP_NAME} from this PC?\n\n"
+        f"The program in {info.location} and its shortcuts are removed. "
+        f"Your songs and settings stay in {app_install.data_folder()}.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No)
+    if answer != QMessageBox.StandardButton.Yes:
+        return 0
+    ok, message = app_install.uninstall()
+    if ok:
+        QMessageBox.information(None, f"{version.APP_NAME} was uninstalled", message)
+        return 0
+    QMessageBox.warning(None, "Could not uninstall", message)
+    return 1
 
 
 def prepare_data_folder() -> tuple[paths.MigrationReport | None, int]:
@@ -286,6 +348,7 @@ def prepare_data_folder() -> tuple[paths.MigrationReport | None, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    attach_console()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.version:
         print(version.version_text())
@@ -293,6 +356,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.selftest:
         import selftest
         return selftest.run()
+    if args.install:
+        ok, message = app_install.install()
+        print(message, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args.uninstall:
+        return uninstall_app(quiet=args.quiet)
 
     safety.configure()
     safety.install()
@@ -328,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
             if candidate.is_file() and window._open_path(candidate):
                 break
         window.show_migration_notice(report, demos)
+        window.maybe_offer_install()      # one-time: turn a download into an installed app
         window.maybe_welcome()
         return app.exec()
     finally:

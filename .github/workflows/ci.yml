@@ -72,6 +72,12 @@ jobs:
       - name: Test the installer, shortcuts and uninstaller
         shell: pwsh
         run: .\tools\test_installer.ps1 -UseDefaults -LaunchShortcut
+      - name: Test the app's own install, Apps entry, Start menu shortcut and uninstall
+        shell: pwsh
+        run: |
+          # Both downloads can install themselves (V1.2): folder build, then one-file build.
+          .\tools\test_self_install.ps1
+          .\tools\test_self_install.ps1 -Exe "dist\AutoPianoStudio.exe"
       - name: Self test the onefile exe
         shell: pwsh
         run: |
