@@ -16,9 +16,9 @@ if (-not (Test-Path $Exe)) { throw "missing $Exe" }
 
 # A hosted runner's %TEMP% can carry an 8.3 short name ("RUNNER~1"), and a
 # shortcut stores the long spelling, so a short install folder made the target
-# checks fail. cmd's cd resolves the name; install everything under the long
-# path so the folder, the shortcuts and the Apps entry agree.
-$tempRoot = (& cmd /c "cd /d `"$env:TEMP`" && cd" 2>$null).Trim()
+# checks fail. .NET resolves the name; install everything under the long path
+# so the folder, the shortcuts and the Apps entry agree.
+$tempRoot = ([System.IO.Path]::GetFullPath($env:TEMP)).TrimEnd("\")
 if (-not $tempRoot -or -not (Test-Path $tempRoot)) { $tempRoot = $env:TEMP }
 $e2e = Join-Path $tempRoot ("ap-self-install-" + $PID)
 $key = "AutoPianoStudioSelfInstallTest$PID"
