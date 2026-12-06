@@ -18,8 +18,9 @@
   single `.exe` are the same app and upgrade in place instead of being listed twice.
 * Portable mode stays portable: a `portable.txt` next to the .exe is never installed, never offered,
   and keeps its data beside the app.
-* Uninstalling while Auto Piano Studio is open now says so and removes nothing, instead of deleting
-  the entry and leaving a 58 MB program folder behind.
+* Uninstalling from **Settings > Apps** (or `--uninstall`) while Auto Piano Studio is open now says
+  so and removes nothing, instead of deleting the entry and leaving a 58 MB program folder behind.
+  The in-app **Uninstall** button still works, because that window is the copy being removed.
 * *Appearance > About and help* stacks its actions in one column, so every button (including the new
   **Install for this PC** / **Uninstall**) is reachable at the default 800 px window.
 

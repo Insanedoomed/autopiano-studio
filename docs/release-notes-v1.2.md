@@ -19,8 +19,9 @@ the portable folder, and fixes the About card so its buttons and text are actual
   entry, and deliberately leaves `%LOCALAPPDATA%\AutoPianoStudio` alone, so your songs, setlists and
   settings are waiting after a reinstall. `AutoPianoStudio.exe --uninstall` does it from a terminal
   (`--quiet` skips the question).
-* **Uninstalling while the app is open tells you to close it** instead of removing the Apps entry and
-  leaving an orphaned program folder behind.
+* **Uninstalling from Settings > Apps while the app is open tells you to close it** instead of
+  removing the Apps entry and leaving an orphaned program folder behind. The in-app **Uninstall**
+  button works while the app is open, because that window is the copy being removed.
 * **Installing from the setup and installing from the `.exe` are the same app.** Both use the setup's
   own Apps & Features entry, so an upgrade replaces the entry instead of listing the app twice.
 * **Portable mode stays portable.** A `portable.txt` next to the `.exe` is never installed, never
