@@ -10,11 +10,21 @@ and retag; nothing else.
 
 from __future__ import annotations
 
-__version__ = "3.0.1"
+import re
+
+#: What people read: the first public release. Every window, the About box,
+#: ``--version``, the crash log and the .exe's Properties all show this string.
+__version__ = "V1"
+
+#: Owner / publisher of the app (shown in the About box and in the .exe's
+#: Properties > Details as the company name).
+AUTHOR = "InsaneDoomed"
+PUBLISHER = AUTHOR
+AUTHOR_URL = "https://github.com/InsaneDoomed"
 
 APP_NAME = "Auto Piano Studio"
 APP_TITLE = f"{APP_NAME} {__version__}"
-ORGANISATION = "Auto Piano Studio"
+ORGANISATION = PUBLISHER
 
 #: <owner>/<repo> on GitHub (this is the published repository).
 REPO_SLUG = "Insanedoomed/autopiano-studio"
@@ -24,9 +34,15 @@ ISSUES_URL = f"{REPO_URL}/issues"
 UPDATE_CHECK_URL = RELEASES_URL
 
 
-def version_tuple() -> tuple[int, ...]:
-    """``(3, 0, 0)`` for the Windows version resource."""
-    return tuple(int(part) for part in __version__.split(".") if part.isdigit()) or (0,)
+def version_tuple() -> tuple[int, int, int]:
+    """``(1, 0, 0)`` for the Windows version resource.
+
+    ``__version__`` is a display string ("V1"), so the digits are pulled out of
+    it and padded: the .exe resource is always three numbers, as Windows wants.
+    """
+    numbers = [int(part) for part in re.findall(r"\d+", __version__)] or [0]
+    major, minor, patch = (numbers + [0, 0, 0])[:3]
+    return major, minor, patch
 
 
 def win_version_info() -> str:
@@ -35,7 +51,7 @@ def win_version_info() -> str:
     The build specs write this to ``build/version_info.txt``, so the .exe's
     Properties > Details can never disagree with ``--version``.
     """
-    major, minor, patch = (tuple(version_tuple()) + (0, 0))[:3]
+    major, minor, patch = version_tuple()
     numbers = f"{major}, {minor}, {patch}, 0"
     return f"""VSVersionInfo(
   ffi=FixedFileInfo(
@@ -51,11 +67,11 @@ def win_version_info() -> str:
   kids=[
     StringFileInfo([
       StringTable('040904B0', [
-        StringStruct('CompanyName', '{ORGANISATION}'),
+        StringStruct('CompanyName', '{PUBLISHER}'),
         StringStruct('FileDescription', '{APP_NAME} - auto piano player'),
         StringStruct('FileVersion', '{__version__}'),
         StringStruct('InternalName', 'AutoPianoStudio'),
-        StringStruct('LegalCopyright', 'MIT License'),
+        StringStruct('LegalCopyright', 'MIT License - {AUTHOR}'),
         StringStruct('OriginalFilename', 'AutoPianoStudio.exe'),
         StringStruct('ProductName', '{APP_NAME}'),
         StringStruct('ProductVersion', '{__version__}')
@@ -69,4 +85,4 @@ def win_version_info() -> str:
 
 def version_text() -> str:
     """The line ``--version`` prints and the About box shows."""
-    return f"{APP_NAME} {__version__} (Windows x64, PySide6)"
+    return f"{APP_NAME} {__version__} by {AUTHOR} (Windows x64, PySide6)"

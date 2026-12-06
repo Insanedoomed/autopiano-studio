@@ -14,6 +14,7 @@ from PySide6.QtGui import QFontMetrics, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect, QLabel, QLayout,
                                QLayoutItem, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+import version
 from icons import draw_brand, draw_icon
 from paintutil import accent_brush, draw_focus_ring, draw_glow, lerp, qc
 from style import QWIDGETSIZE_MAX, Tween, manager
@@ -274,7 +275,8 @@ class _Brand(QWidget, _StyledMixin):
             p.setFont(manager.font("caption"))
             p.setPen(qc(pal.dim, reveal))
             p.drawText(QRectF(x, self.height() / 2 + m.px(4), self.width() - x, self.height() / 2),
-                       Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "Studio 3.0")
+                       Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
+                       f"Studio {version.__version__}")
         p.end()
 
 

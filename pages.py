@@ -540,6 +540,8 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     about = Card("About and help", icon="note", collapsible=True, key="about")
     win.about_version = _label(version.version_text(), "rowtitle")
     about.add(win.about_version)
+    win.about_author = _label(f"Owner and publisher: {version.AUTHOR}", "hint")
+    about.add(win.about_author)
     win.about_folder = _label(paths.describe(), "hint")
     win.about_folder.setWordWrap(True)
     about.add(win.about_folder)
