@@ -143,9 +143,14 @@ try {
         $env:QT_QPA_PLATFORM = "offscreen"
         $env:AUTOPIANO_DATA_DIR = $dataDir
         Start-Process -FilePath $deskLnk
-        Start-Sleep -Seconds 4
-        $apps = @(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue)
-        $startedIds = @($apps | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+        # A cold start, especially with an antivirus scan of a just-installed
+        # exe, can take longer than a fixed few seconds: poll instead.
+        $launchDeadline = (Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 250
+            $apps = @(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue)
+            $startedIds = @($apps | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+        } while ($startedIds.Count -eq 0 -and (Get-Date) -lt $launchDeadline)
         if ($startedIds.Count -eq 0) { throw "the Desktop shortcut did not start AutoPianoStudio" }
         Write-Host "shortcut_launch=OK pids=$($startedIds -join ',')"
         # The uninstaller cannot delete an exe that is still running: kill it and
@@ -159,14 +164,18 @@ try {
                 if (-not $proc.WaitForExit(15000)) { throw "the launched app did not exit" }
             }
         }
-        $startedIds = @()
         $closeDeadline = (Get-Date).AddSeconds(15)
-        while ((Get-Process AutoPianoStudio -ErrorAction SilentlyContinue) -and (Get-Date) -lt $closeDeadline) {
+        $leftover = @(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue)
+        while ($leftover.Count -ne 0 -and (Get-Date) -lt $closeDeadline) {
             Start-Sleep -Milliseconds 250
+            $leftover = @(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue)
         }
-        if (Get-Process AutoPianoStudio -ErrorAction SilentlyContinue) {
+        if ($leftover.Count -ne 0) {
+            # Hand the survivors to the finally block so it can stop them too.
+            $startedIds = @($leftover | ForEach-Object { $_.Id })
             throw "AutoPianoStudio is still running; the uninstaller would leave files behind"
         }
+        $startedIds = @()
         # Antivirus scanners keep a handle on a freshly launched exe for a few
         # seconds. If uninstall runs then, Inno cannot delete the exe and
         # silently leaves the folder behind until the next reboot. Wait until

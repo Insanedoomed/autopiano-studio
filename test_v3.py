@@ -626,6 +626,17 @@ class WindowSaveExportTests(WindowCase):
                          {"Imported 0", "Imported 1", "Imported 2"})
         self.assertIn("Imported 3 songs", win._diag_text)
 
+    def test_the_open_button_imports_every_song_when_several_are_chosen(self) -> None:
+        """The reported path: the Play page's Open button, with a folder selected."""
+        win = self.make()
+        paths = self._sheets_to_import(3)
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(p) for p in paths], "")):
+            win.open_btn.click()
+        for i in range(3):
+            self.assertTrue((self.tmp / f"Imported {i}.txt").exists(), i)
+        self.assertIn("Imported 3 songs", win._diag_text)
+
     def test_open_dialog_with_one_song_still_opens_it_for_editing(self) -> None:
         win = self.make()
         path = self._sheets_to_import(1)[0]
