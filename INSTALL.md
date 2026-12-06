@@ -1,16 +1,28 @@
 # Install
 
-## The easy way: download the .exe
+## The easy way: download the installer
 
 1. Open the [Releases](https://github.com/Insanedoomed/autopiano-studio/releases/latest) page.
-2. Download **`AutoPianoStudio.exe`** (one file, simplest) or **`AutoPianoStudio-portable.zip`**
-   (a folder, starts faster; unzip it anywhere first).
+2. Download **`AutoPianoStudio-Setup.exe`**.
 3. If Windows says the file came from another computer: right-click > **Properties** > **Unblock** >
-   **OK**. Or in PowerShell: `Unblock-File .\AutoPianoStudio.exe`.
-4. Double-click `AutoPianoStudio.exe`.
+   **OK**. Or in PowerShell: `Unblock-File .\AutoPianoStudio-Setup.exe`.
+4. Double-click the setup. Leave **Create a desktop shortcut** ticked and finish.
+5. Double-click the new **Auto Piano Studio** shortcut on your Desktop. (The installer also adds a
+   Start Menu entry and can launch the app for you.)
 
-That is the whole install. There is no installer, no service, no driver, no administrator prompt and no
-internet access. Windows 10 or 11, 64-bit.
+The installer is **per-user**: it needs no administrator prompt and puts the program in
+`%LOCALAPPDATA%\Programs\Auto Piano Studio`. Your songs and settings stay in
+`%LOCALAPPDATA%\AutoPianoStudio`, so installing, updating or uninstalling the program never deletes
+them. There is no service, driver or internet access. Windows 10 or 11, 64-bit.
+
+### Standalone and portable alternatives
+
+The installer is recommended, but the app still runs without one:
+
+* **`AutoPianoStudio.exe`** - one file; download and double-click. To add a shortcut yourself, open
+  **Appearance > About and help > Create desktop shortcut**.
+* **`AutoPianoStudio-portable.zip`** - unzip it anywhere and run `AutoPianoStudio.exe`; starts faster
+  and antivirus products are friendlier to it. The same **Create desktop shortcut** button works there.
 
 ### SmartScreen and antivirus
 
@@ -27,33 +39,42 @@ the one-file build unpacks itself into `%TEMP%` at launch. If that happens:
   <https://www.microsoft.com/en-us/wdsi/filesubmission> (choose *I believe this file is incorrectly
   detected*) so the signature is removed for everyone.
 
-`SHA256SUMS.txt` in the release lists the SHA-256 of both files if you want to verify a download.
+`SHA256SUMS.txt` in the release lists the SHA-256 of all three downloads if you want to verify one.
 
 ### Where it keeps your files
 
-The app writes into `%LOCALAPPDATA%\AutoPianoStudio` (type `%LOCALAPPDATA%` in the Explorer address bar
-to open it). The **About** card shows the exact path and opens it.
+The installed program lives in `%LOCALAPPDATA%\Programs\Auto Piano Studio`. Your songs, settings and
+library live in `%LOCALAPPDATA%\AutoPianoStudio` (type `%LOCALAPPDATA%` in the Explorer address bar to
+open it). The **About** card shows the exact data path and opens it.
 
-* Want everything next to the .exe (USB stick, portable drive)? Create an empty file called
-  `portable.txt` in the .exe's folder.
+* Using the standalone/portable build? Create an empty file called `portable.txt` next to the .exe to
+  keep everything beside it (USB stick, portable drive).
 * Want another folder? Set `AUTOPIANO_DATA_DIR` before launching:
   `set AUTOPIANO_DATA_DIR=D:\Piano && AutoPianoStudio.exe`.
-* Do **not** put the .exe in `C:\Program Files`: Windows blocks unsigned writes there. If
-  `%LOCALAPPDATA%` itself is not writable, the app falls back to `%TEMP%\AutoPianoStudio` and says so in
-  the About card.
-
-Uninstalling is deleting the .exe (or the unzipped folder) and, if you want, the data folder above.
+* Do **not** put the standalone .exe in `C:\Program Files`: Windows blocks unsigned writes there. The
+  installer never installs there. If `%LOCALAPPDATA%` itself is not writable, the app falls back to
+  `%TEMP%\AutoPianoStudio` and says so in the About card.
 
 ### Updating
 
-Download the new `AutoPianoStudio.exe` and replace the old one. Your songs and settings live in the data
-folder, not in the .exe, so they stay. Keep `autopiano_settings.ini`, `autopiano_library.json`,
-`autopiano_profiles.json`, `autopiano_games.json`, the song `.txt` files and the `Setlists/`,
-`Custom_Themes/`, `.history/` and `Backup_Archive/` folders when you move a library by hand.
+Run the new `AutoPianoStudio-Setup.exe` over the old install. It reuses the same per-user folder and
+leaves the data folder alone. With the standalone build, replace the old `AutoPianoStudio.exe`. Your
+songs and settings live in the data folder, not in the .exe, so they stay. Keep
+`autopiano_settings.ini`, `autopiano_library.json`, `autopiano_profiles.json`, `autopiano_games.json`,
+the song `.txt` files and the `Setlists/`, `Custom_Themes/`, `.history/` and `Backup_Archive/` folders
+when you move a library by hand.
 
 Upgrading from the old source version? The first launch **copies** songs and settings from the folder
 that holds `main.py` into the new data folder (nothing is moved or deleted; name clashes become
 `Name (2).txt`) and shows a notice with **Open songs folder**.
+
+### Uninstalling
+
+Open **Settings > Apps > Installed apps > Auto Piano Studio > Uninstall** (or use the Start Menu
+shortcut). The uninstaller removes the program and both shortcuts but deliberately leaves
+`%LOCALAPPDATA%\AutoPianoStudio` so your songs and settings are not lost. Delete that folder yourself
+if you want a completely clean removal. The standalone build is uninstalled by deleting the .exe (or
+unzipped folder).
 
 ## From source (developers)
 
@@ -79,7 +100,12 @@ pip install -r requirements-dev.txt
 pyinstaller --noconfirm AutoPianoStudio.spec
 pyinstaller --noconfirm AutoPianoStudio-portable.spec
 dist\AutoPianoStudio.exe --selftest
+powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ```
+
+The installer build needs [Inno Setup 6](https://jrsoftware.org/isdl.php). `tools/build_installer.ps1`
+finds `ISCC.exe` automatically, or pass `-Iscc <path>`. It writes
+`dist\AutoPianoStudio-Setup.exe` and does not touch your data folder.
 
 ## Troubleshooting
 

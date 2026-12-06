@@ -1259,6 +1259,95 @@ class WindowShellTests(WindowTestCase):
             self.assertEqual(win.page_title.text(), title)
             self.assertFalse(win.grab().isNull())
 
+    def test_play_side_panel_does_not_crop_its_cards(self) -> None:
+        # The Song / Tempo / Preview cards used to need 538 px while the drawer
+        # viewport was 332 px, so their right edge was invisible and unreachable.
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        self.pump(5)
+        area = win.drawer._content
+        for width in (1280, 1600):
+            win.resize(width, 800)
+            self.pump(5)
+            self.assertLessEqual(area.widget().minimumSizeHint().width(),
+                                 area.viewport().width(), width)
+            for card in area.widget().findChildren(Card):
+                self.assertLessEqual(card.minimumSizeHint().width(), area.viewport().width(),
+                                     (width, card.key))
+
+    def test_play_layout_has_an_horizontal_fallback_at_125_percent(self) -> None:
+        # A larger UI scale makes the editor wider than its column. The main
+        # column must become horizontally scrollable, and the drawer cards must
+        # still fit (or be reachable through the drawer's own fallback).
+        win = self.make()
+        try:
+            manager.configure(scale=1.25)
+            win.show_initial()
+            win.resize(1280, 720)
+            win.show_page(0)
+            self.pump(8)
+            self.assertEqual(win.main_scroll.horizontalScrollBarPolicy(),
+                             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.assertEqual(win.main_scroll.verticalScrollBarPolicy(),
+                             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.assertGreater(win.main_scroll.horizontalScrollBar().maximum(), 0)
+            self.assertGreater(win.main_scroll.verticalScrollBar().maximum(), 0)
+            main = win.main_scroll
+            main.ensureWidgetVisible(win.play_btn)
+            self.pump(5)
+            pos = win.play_btn.mapTo(main.viewport(), QPoint(0, 0))
+            self.assertGreaterEqual(pos.x(), 0)
+            self.assertLessEqual(pos.x() + win.play_btn.width(), main.viewport().width())
+            self.assertGreaterEqual(pos.y(), 0)
+            self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
+            area = win.drawer._content
+            self.assertEqual(area.horizontalScrollBarPolicy(),
+                             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            for card in area.widget().findChildren(Card):
+                pos = card.mapTo(area.viewport(), QPoint(0, 0))
+                self.assertLessEqual(pos.x() + card.width(), area.viewport().width(), card.key)
+        finally:
+            manager.configure(scale=1.0)
+
+    def test_play_transport_is_reachable_at_720px_tall(self) -> None:
+        # The main scroll area must expose the bottom transport instead of
+        # clipping its last 47 px at the common 1280x720 window size.
+        win = self.make()
+        win.show_initial()
+        win.resize(1280, 720)
+        win.show_page(0)
+        self.pump(8)
+        main = win.main_scroll
+        self.assertEqual(main.verticalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.assertGreater(main.verticalScrollBar().maximum(), 0)
+        main.verticalScrollBar().setValue(main.verticalScrollBar().maximum())
+        self.pump(5)
+        pos = win.play_btn.mapTo(main.viewport(), QPoint(0, 0))
+        self.assertGreaterEqual(pos.y(), 0)
+        self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
+
+    def test_about_shortcut_button_fits_the_default_window(self) -> None:
+        # Regression: five buttons in one row were wider than the page and the
+        # page has no horizontal scrolling, hiding the new shortcut action.
+        win = self.make()
+        win.show_initial()
+        win.show_page(3)
+        self.pump(5)
+        about = next(card for card in win.findChildren(Card) if card.key == "about")
+        about.set_collapsed(False, animate=False)
+        area = win.stack.currentWidget()
+        button = win.desktop_shortcut_btn
+        for width in (800, 1200):
+            win.resize(width, 800)
+            self.pump(5)
+            area.ensureWidgetVisible(button)
+            self.pump(5)
+            self.assertTrue(button.isVisible())
+            pos = button.mapTo(area.viewport(), QPoint(0, 0))
+            self.assertGreaterEqual(pos.x(), 0, width)
+            self.assertLessEqual(pos.x() + button.width(), area.viewport().width(), width)
+
     def test_layout_modes_switch_and_are_remembered(self) -> None:
         win = self.make()
         win.show_initial()

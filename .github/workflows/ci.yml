@@ -58,6 +58,20 @@ jobs:
       - name: Zip the portable build
         shell: pwsh
         run: Compress-Archive -Path dist\AutoPianoStudio-portable\* -DestinationPath dist\AutoPianoStudio-portable.zip -Force
+      - name: Install Inno Setup 6 (installer build tool only)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+          $file = Join-Path $env:RUNNER_TEMP "innosetup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $file
+          $p = Start-Process -FilePath $file -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "Inno Setup installation failed with $($p.ExitCode)"; exit 1 }
+      - name: Build the installer
+        shell: pwsh
+        run: .\tools\build_installer.ps1
+      - name: Test the installer, shortcuts and uninstaller
+        shell: pwsh
+        run: .\tools\test_installer.ps1 -UseDefaults -LaunchShortcut
       - name: Self test the onefile exe
         shell: pwsh
         run: |
@@ -93,11 +107,12 @@ jobs:
       - name: Write SHA256SUMS.txt
         shell: pwsh
         run: |
-          $lines = foreach ($f in @("dist\AutoPianoStudio.exe", "dist\AutoPianoStudio-portable.zip")) {
+          $lines = foreach ($f in @("dist\AutoPianoStudio.exe", "dist\AutoPianoStudio-portable.zip", "dist\AutoPianoStudio-Setup.exe")) {
             $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
             "{0}  {1}" -f $hash, (Split-Path $f -Leaf)
           }
-          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          # LF endings so the checksums also verify with sha256sum on Linux/macOS.
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "SHA256SUMS.txt"), (($lines -join "`n") + "`n"), [Text.Encoding]::ASCII)
           Get-Content SHA256SUMS.txt
       - name: Keep the built files
         uses: actions/upload-artifact@v4
@@ -106,6 +121,7 @@ jobs:
           path: |
             dist/AutoPianoStudio.exe
             dist/AutoPianoStudio-portable.zip
+            dist/AutoPianoStudio-Setup.exe
             SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -133,5 +149,5 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $actual -ne $tag) {
             Write-Error "the release is attached to '$actual', not '$tag'"; exit 1
           }
-          gh release upload "$tag" dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip SHA256SUMS.txt --clobber
+          gh release upload "$tag" dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip dist\AutoPianoStudio-Setup.exe SHA256SUMS.txt --clobber
           if ($LASTEXITCODE -ne 0) { Write-Error "could not upload the release files"; exit 1 }

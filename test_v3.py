@@ -28,6 +28,7 @@ import engine as eng
 import focus_guard
 import game_profiles
 import hotkey_ui
+import shortcut
 import main as M
 import midi_import
 import paths
@@ -57,6 +58,39 @@ def _tmp(case: unittest.TestCase) -> Path:
 # --------------------------------------------------------------------------
 # paths: the data folder, fallback, migration, demos
 # --------------------------------------------------------------------------
+
+
+class ShortcutTests(unittest.TestCase):
+    """The standalone app can create its own Desktop shortcut."""
+
+    @staticmethod
+    def _read_shortcut(path: Path) -> list[str]:
+        env = dict(os.environ, AUTOPIANO_SHORTCUT_FILE=str(path))
+        script = (
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AUTOPIANO_SHORTCUT_FILE)\n"
+            "Write-Output $s.TargetPath; Write-Output $s.Arguments; "
+            "Write-Output $s.WorkingDirectory; Write-Output $s.IconLocation\n"
+        )
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, timeout=30, env=env)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr or result.stdout)
+        return (result.stdout or "").splitlines()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows shortcuts only")
+    def test_it_creates_a_shortcut_that_launches_this_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, message = shortcut.create_desktop_shortcut(Path(tmp))
+            lnk = Path(tmp) / shortcut.SHORTCUT_NAME
+            self.assertTrue(ok, message)
+            self.assertTrue(lnk.is_file(), message)
+            target, args, workdir, icon = self._read_shortcut(lnk)[:4]
+            expected_target, expected_args, expected_workdir = shortcut.shortcut_target()
+            self.assertEqual(Path(target).resolve(), expected_target)
+            self.assertIn(expected_args.strip('"'), args)
+            self.assertEqual(Path(workdir).resolve(), expected_workdir.resolve())
+            if shortcut.shortcut_icon():
+                self.assertIn(shortcut.shortcut_icon(), icon)
 
 
 class PathsTests(unittest.TestCase):
@@ -177,6 +211,35 @@ class PathsTests(unittest.TestCase):
         self.assertTrue((target / paths.DEMO_MARKER).exists())
         self.assertEqual((target / "Demo Ode.txt").read_text(encoding="utf-8"), "mine")
         self.assertEqual(paths.install_demos(target), 0)
+
+    def test_the_first_release_demos_are_corrected_but_user_edits_are_kept(self) -> None:
+        target = self.tmp / "data"
+        target.mkdir()
+        with mock.patch.object(paths, "demo_dir", return_value=fixtures.SONGS_DIR):
+            self.assertEqual(paths.install_demos(target), fixtures.COUNT)
+            # Put back the old note-name sheets as 3.0.x copied them, plus one edit.
+            (target / "Demo Twinkle.txt").write_text(
+                "300\r\nMy Category\r\nNone\r\n---MUSIC---\r\nc c g g a a g", encoding="utf-8")
+            (target / "Demo Ode.txt").write_text(
+                "250\r\nDemo\r\nNone\r\n---MUSIC---\r\nu u i o o i u y\r\nmine", encoding="utf-8")
+            self.assertEqual(paths.install_demos(target), 1)      # only the untouched old one
+        refreshed = storage.read_song(target / "Demo Twinkle.txt")
+        self.assertEqual(refreshed.sheet, "ttooppoiiuuyyt")
+        self.assertEqual(refreshed.category, "My Category")       # a header edit survives
+        self.assertIn("mine", (target / "Demo Ode.txt").read_text(encoding="utf-8"))
+
+    def test_an_old_demo_is_found_even_without_the_install_marker(self) -> None:
+        target = self.tmp / "data"
+        target.mkdir()
+        with mock.patch.object(paths, "demo_dir", return_value=fixtures.SONGS_DIR):
+            self.assertEqual(paths.install_demos(target), fixtures.COUNT)
+            (target / paths.DEMO_MARKER).unlink()
+            (target / "Demo Twinkle.txt").write_text(
+                "300\r\nMy Category\r\nNone\r\n---MUSIC---\r\nc c g g a a g", encoding="utf-8")
+            self.assertEqual(paths.install_demos(target), 1)
+        self.assertTrue((target / paths.DEMO_MARKER).exists())
+        song = storage.read_song(target / "Demo Twinkle.txt")
+        self.assertEqual((song.sheet, song.category), ("ttooppoiiuuyyt", "My Category"))
 
     def test_exports_folder_lives_in_the_data_folder(self) -> None:
         target = self.tmp / "data"

@@ -248,6 +248,7 @@ def build_app(backend: InputBackend, hotkeys: HotkeyManager | None = None,
     folder = Path(folder) if folder else storage.app_dir()
     settings = prefs_mod.open_settings(folder / paths.SETTINGS_NAME)
     audio = AudioOutput()
+    audio.mixer.warm_async()          # render the piano bank during startup, not on the first note
     switch = SwitchBackend(backend, SynthBackend(audio.mixer))
     engine = Engine(switch, EngineSignals())
     hud = HudOverlay()

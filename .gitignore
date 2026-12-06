@@ -6,6 +6,7 @@
 # ---- build output ----
 build/
 dist/
+dist-*/
 *.exe
 *.zip
 SHA256SUMS.txt

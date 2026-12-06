@@ -56,11 +56,18 @@ def scale_choice_index(value: str | float) -> int:
 # --------------------------------------------------------------------------
 
 
-def _scroll(inner: QWidget) -> QScrollArea:
+def _scroll(inner: QWidget, horizontal: bool = False) -> QScrollArea:
+    """A vertical page/drawer scroll area, with an optional horizontal fallback.
+
+    Horizontal scrolling is off by default (nothing should need it), but the
+    narrow Play drawer and main editor turn it on as-needed so a larger font or
+    label can never make the right edge unreachable again.
+    """
     area = QScrollArea()
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if horizontal
+                                      else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(inner)
     return area
 
@@ -128,25 +135,31 @@ def build_play_page(win: "MainWindow") -> QWidget:
     sheet.add(win.tabs, 1)
     win.find_bar = FindBar()
     sheet.add(win.find_bar)
-    tools = _hbox(1)
+    # Two independent rows: ten controls in one row were wider than the editor
+    # at 1280 px and clipped their right edge.
+    tools_top = _hbox(1)
     win.find_btn = Button("Find", "search")
     win.find_btn.setToolTip("Find and replace (Ctrl+F)")
     win.quantize_btn = Button("Chord quantizer", "wand")
     win.format_btn = Button("Format", "queue")
     win.format_btn.setToolTip("Reflow the sheet to N steps per line. Only line breaks change, never the timing.")
-    for b_ in (win.find_btn, win.quantize_btn, win.format_btn):
-        tools.addWidget(b_)
-    tools.addWidget(phase3_ui.midi_button(win))
-    tools.addSpacing(manager.metrics.sp(1))
-    tools.addWidget(_label("Transpose", "hint"))
+    win.midi_btn = phase3_ui.midi_button(win)
+    for button in (win.find_btn, win.quantize_btn, win.format_btn):
+        tools_top.addWidget(button)
+    tools_top.addStretch(1)
+    sheet.add(tools_top)
+
+    tools_transpose = _hbox(1)
+    tools_transpose.addWidget(_label("Transpose", "hint"))
     win.transpose_btns = []
     for text, semis in (("-12", -12), ("-1", -1), ("+1", 1), ("+12", 12)):
         tb = Button(text, variant="ghost")
         tb.setToolTip(f"Shift the selection by {semis:+d} semitone(s); the whole sheet if nothing is selected")
         win.transpose_btns.append((tb, semis))
-        tools.addWidget(tb)
-    tools.addStretch(1)
-    sheet.add(tools)
+        tools_transpose.addWidget(tb)
+    tools_transpose.addWidget(win.midi_btn)
+    tools_transpose.addStretch(1)
+    sheet.add(tools_transpose)
     play_from = _hbox(1)
     win.play_cursor_btn = Button("From cursor", "play")
     win.play_cursor_btn.setToolTip("Play from the text cursor to the end")
@@ -207,7 +220,13 @@ def build_play_page(win: "MainWindow") -> QWidget:
     r3.addWidget(win.diag, 2)
     transport.add(r3)
     main.addWidget(transport)
-    row.addLayout(main, 1)
+    main_host = QWidget()
+    main_host.setLayout(main)
+    win.main_scroll = _scroll(main_host, horizontal=True)
+    # At 720 px tall the transport is slightly taller than the page; let the
+    # main column scroll vertically instead of hiding its bottom 47 px.
+    win.main_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    row.addWidget(win.main_scroll, 1)
 
     # ---- side panel: song / tempo / loop
     host, col = _column(2)
@@ -283,19 +302,19 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.div_combo.currentIndexChanged.connect(lambda _i: win._on_tempo_edit("div"))
     win.div_combo.setToolTip("What one step of the sheet is: 4 = quarter notes (a step per "
                              "beat), 8 = eighth notes, 16 = sixteenth notes.")
+    # One column: two columns need more width than the narrow side drawer has.
     grid.addWidget(field("Delay (ms)", win.delay_spin), 0, 0)
-    grid.addWidget(field("Target BPM", win.bpm_spin), 0, 1)
+    grid.addWidget(field("Target BPM", win.bpm_spin), 1, 0)
     grid.addWidget(field("Division", win.div_combo,
-                        "4 = 1/4 notes, 8 = 1/8 notes, 16 = 1/16 notes per step."), 1, 0)
+                        "4 = 1/4 notes, 8 = 1/8 notes, 16 = 1/16 notes per step."), 2, 0)
     win.length_edit = QLineEdit()
     win.length_edit.setPlaceholderText("e.g. 3:06")
     win.length_edit.setToolTip("The time printed next to a sheet (mm:ss). Type it and press Enter "
                                "to set the BPM so the whole sheet lasts exactly that long.")
     win.length_edit.editingFinished.connect(win._on_length_edit)
     grid.addWidget(field("Match length", win.length_edit,
-                        "Press Enter to fit the BPM to a printed length."), 1, 1)
+                        "Press Enter to fit the BPM to a printed length."), 3, 0)
     grid.setColumnStretch(0, 1)
-    grid.setColumnStretch(1, 1)
     tempo.add(grid)
     win.space_check = _setting(tempo, "Spaces separate notes",
                               "How a space is read: a rest step (off) or just a gap between notes "
@@ -334,7 +353,7 @@ def build_play_page(win: "MainWindow") -> QWidget:
     col.addWidget(phase3_ui.game_card(win))
     col.addStretch(1)
 
-    win.drawer = Drawer(_scroll(host), 344)
+    win.drawer = Drawer(_scroll(host, horizontal=True), 344)
     row.addWidget(win.drawer)
     return page
 
@@ -545,7 +564,11 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     win.about_folder = _label(paths.describe(), "hint")
     win.about_folder.setWordWrap(True)
     about.add(win.about_folder)
-    ar = _hbox(1)
+    # Two columns, not one row: five wide buttons overflowed the page at the
+    # default 800 px window, and the page has no horizontal scrolling.
+    ar = QGridLayout()
+    ar.setHorizontalSpacing(manager.metrics.sp(1))
+    ar.setVerticalSpacing(manager.metrics.sp(1))
     win.update_check_btn = Button("Check for updates", "refresh")
     win.update_check_btn.setToolTip("Opens the Releases page in your browser (this app never updates itself)")
     win.update_check_btn.clicked.connect(win.check_for_updates)
@@ -554,11 +577,17 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     win.diag_copy_btn.clicked.connect(win.copy_diagnostics)
     win.folder_open_btn = Button("Open songs folder", "library")
     win.folder_open_btn.clicked.connect(win.open_data_folder)
+    win.desktop_shortcut_btn = Button("Create desktop shortcut", "save")
+    win.desktop_shortcut_btn.setToolTip("Puts a shortcut to this copy of Auto Piano Studio on your Desktop")
+    win.desktop_shortcut_btn.clicked.connect(win.create_desktop_shortcut)
     win.welcome_btn = Button("Show welcome", variant="ghost")
     win.welcome_btn.clicked.connect(lambda: win.maybe_welcome(force=True))
-    for button in (win.update_check_btn, win.diag_copy_btn, win.folder_open_btn, win.welcome_btn):
-        ar.addWidget(button)
-    ar.addStretch(1)
+    for index, button in enumerate((win.update_check_btn, win.diag_copy_btn,
+                                    win.folder_open_btn, win.desktop_shortcut_btn)):
+        ar.addWidget(button, index // 2, index % 2)
+    ar.addWidget(win.welcome_btn, 2, 0, 1, 2)
+    ar.setColumnStretch(0, 1)
+    ar.setColumnStretch(1, 1)
     about.add(ar)
     v.addWidget(_remember(win, about))
     v.addStretch(1)

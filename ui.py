@@ -34,6 +34,7 @@ import marks as mark_mod
 import pages
 import paths
 import safety
+import shortcut
 import song_export
 import storage
 import version
@@ -577,9 +578,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         st = self._game_adjusted_settings(self._settings_from_ui())
         title = self.song_name.text().strip() or "Untitled"
-        if not build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st).steps:
+        plan = build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st)
+        if not plan.steps:
             self._set_diag("Canceled Run. Nothing to play in the Loop Start/End range.")
             return
+        first = next((step.keys for step in plan.steps if step.keys), "")
+        self._warm_preview(first)             # the first chord only: short and bounded
         self._play_editor, self._play_offset = self.editor, 0
         self._play_mode = "cursor"
         self._engine.start([Job(title, text, st, from_editor=True)], self.rpt_check.isChecked())
@@ -1288,7 +1292,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if folder is not None:
             demos = sorted(folder.glob("Demo *.txt"))
             if demos:
-                return demos[0].stem, demos[0]
+                # Twinkle is the one everybody recognises: the welcome's demo is a tune,
+                # not an abstract chord study.
+                tune = next((p for p in demos if p.stem == "Demo Twinkle"), demos[0])
+                return tune.stem, tune
         names = storage.list_songs(self._folder)
         if names:
             return names[0], storage.song_path(self._folder, names[0])
@@ -1323,9 +1330,18 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not self.preview_check.isChecked():
             self._set_diag("Preview could not start, so no keys were sent.")
             return False
+        self._warm_preview(song.sheet)         # the demo starts with its notes already built
         self.play()
         self._set_diag(f"Playing the demo '{name}' through the speakers (no keys are sent)")
         return True
+
+    def _warm_preview(self, keys: str) -> None:
+        """Render a sheet's notes before Preview starts, so its first step never waits."""
+        if not keys or self._switch is None or not getattr(self._switch, "use_preview", False):
+            return
+        warm = getattr(self._audio, "warm_keys", None)
+        if callable(warm):
+            warm(keys)
 
     def copy_diagnostics(self) -> str:
         """Put the diagnostics (version, data folder, last crash ...) on the clipboard."""
@@ -1333,6 +1349,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
         QApplication.clipboard().setText(text)
         self._set_diag("Diagnostics copied to the clipboard")
         return text
+
+    def create_desktop_shortcut(self) -> bool:
+        """Put a shortcut to this copy on the Desktop (standalone builds too)."""
+        ok, message = shortcut.create_desktop_shortcut()
+        self._set_diag(message)
+        return ok
 
     def check_for_updates(self) -> bool:
         """Open the Releases page (manual check only; the app never updates itself)."""

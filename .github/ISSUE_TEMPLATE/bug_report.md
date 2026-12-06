@@ -20,7 +20,7 @@ the data folder and the last crash (no personal data, no telemetry).
 
 **Your setup**
 - Windows version (10 or 11, 64-bit):
-- Download or source? (`AutoPianoStudio.exe`, `AutoPianoStudio-portable.zip`, or `main.py`)
+- Download or source? (`AutoPianoStudio-Setup.exe`, `AutoPianoStudio.exe`, `AutoPianoStudio-portable.zip`, or `main.py`)
 - Game (title and whether it runs as administrator):
 - Did you try `AutoPianoStudio.exe --safe-mode`? (no hotkeys, no tray - it always opens)
 

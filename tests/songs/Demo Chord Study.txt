@@ -8,4 +8,4 @@ humanize: 0
 strum: 0
 spaces: 1
 ---MUSIC---
-[ceg] [dfa] [egb] [ceg] [dfa] [egb] [ceg] [dfa]
+[t u o] [y i p] [u o a] [t u o] [y i p] [u o a] [t u o] [y i p]

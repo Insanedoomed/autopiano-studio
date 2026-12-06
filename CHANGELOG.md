@@ -1,5 +1,32 @@
 # Changelog
 
+## V1 - 2026-12-06
+
+### Play layout
+
+* The Play side panel no longer cuts off the right side of the Song, Tempo, Preview, Game focus,
+  analysis, marks and game-profile cards. Long setting titles and values wrap, the Tempo fields use
+  one column, and narrow button rows stack, so everything stays inside the drawer at 1280 px and up.
+* The editor tool bar is split into compact rows, so Find / Chord quantizer / Format / Import MIDI
+  and Transpose no longer push their right edge out of view.
+
+### Installer and icon
+
+* **`AutoPianoStudio-Setup.exe`** - a per-user Windows installer (no administrator prompt) that
+  installs under `%LOCALAPPDATA%\Programs\Auto Piano Studio` and creates a **Desktop shortcut** and a
+  **Start Menu** entry. Keep *Create a desktop shortcut* ticked, install, then double-click the new
+  shortcut. The uninstaller removes the program and shortcuts but leaves your songs and settings in
+  `%LOCALAPPDATA%\AutoPianoStudio`.
+* The installer is built from the onedir app folder, so the installed copy starts faster than the
+  one-file build and is friendlier to antivirus products. The standalone `.exe` and portable zip are
+  still available.
+* **Create desktop shortcut** in *Appearance > About and help* works in the standalone `.exe` and the
+  portable folder too, using the current executable and icon.
+* A new five-key piano icon at 16-256 px, embedded in both executables, the installer and every
+  shortcut.
+* CI builds and smoke-tests the installer (install, Desktop/Start Menu targets, `--selftest`,
+  uninstall) and publishes it beside the existing downloads.
+
 ## 3.0.1 - 2026
 
 **Fixed: the app did not start.** The windowed 3.0.0 .exe closed before showing a window because

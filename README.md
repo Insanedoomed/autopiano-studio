@@ -9,45 +9,55 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
-## Download and run (no Python needed)
+## Download and install (no Python needed)
 
-[**Download AutoPianoStudio.exe**](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio.exe)
-(~58 MiB, Windows 10/11 x64) &nbsp;·&nbsp;
+[**Download AutoPianoStudio-Setup.exe**](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio-Setup.exe)
+(~40 MiB, Windows 10/11 x64) &nbsp;·&nbsp;
 [portable zip](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio-portable.zip)
+&nbsp;·&nbsp;
+[single .exe](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio.exe)
 &nbsp;·&nbsp;
 [all releases](https://github.com/Insanedoomed/autopiano-studio/releases)
 
-The link starts the download at once; the same files are listed on the
-**[latest release](https://github.com/Insanedoomed/autopiano-studio/releases/latest)**:
+The installer is per-user: no administrator prompt. It installs the app under
+`%LOCALAPPDATA%\Programs\Auto Piano Studio` and creates a **Desktop shortcut** and a **Start Menu**
+entry. Keep *Create a desktop shortcut* ticked during setup, then just double-click the shortcut.
 
-> **First launch:** the .exe is unsigned, so SmartScreen - and some antivirus products such as
-> Norton - may block the one-file build the first time. Choose *More info > Run anyway* / *Allow*, or
-> download `AutoPianoStudio-portable.zip`: the same app in a folder, far less likely to be flagged.
+> **First launch:** the app is unsigned, so SmartScreen - and some antivirus products such as
+> Norton - may block the installer or the app the first time. Choose *More info > Run anyway* /
+> *Allow*, or download `AutoPianoStudio-portable.zip`: the same app in a folder, far less likely to
+> be flagged.
 
 | File | What it is |
 |------|------------|
-| `AutoPianoStudio.exe` | One file. Download, double-click, done. |
+| `AutoPianoStudio-Setup.exe` | **Recommended.** Installs the app for you and creates Desktop + Start Menu shortcuts. No administrator rights. |
+| `AutoPianoStudio.exe` | No install: one file, download, double-click, done. |
 | `AutoPianoStudio-portable.zip` | The same app as a folder: starts faster and antivirus products are friendlier to it. Unzip anywhere and run `AutoPianoStudio.exe`. |
-| `SHA256SUMS.txt` | Checksums, if you want to verify the download. |
+| `SHA256SUMS.txt` | Checksums, if you want to verify the downloads. |
 
-Windows 10 or 11, 64-bit. No installer, no administrator rights, no internet connection, no Python.
+The standalone files can also add a shortcut without the installer: open **Appearance > About and
+help > Create desktop shortcut**.
 
-1. Download `AutoPianoStudio.exe`.
+Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Python.
+
+1. Download `AutoPianoStudio-Setup.exe` (or the single `.exe` if you prefer no install).
 2. If Windows marked the file as coming from the internet, right-click it > **Properties** >
-   tick **Unblock** > **OK**. (PowerShell: `Unblock-File .\AutoPianoStudio.exe`)
-3. Double-click it. SmartScreen may say *Windows protected your PC* because the app is not code-signed:
+   tick **Unblock** > **OK**. (PowerShell: `Unblock-File .\AutoPianoStudio-Setup.exe`)
+3. Run it. SmartScreen may say *Windows protected your PC* because the app is not code-signed:
    click **More info** > **Run anyway**. This is expected for a free unsigned app - see
    [INSTALL.md](INSTALL.md#smartscreen-and-antivirus).
-4. A three-step welcome opens: **Open songs folder**, **Play the demo**, **Pick your game window**.
+4. Leave **Create a desktop shortcut** ticked, finish setup, then double-click the new **Auto Piano
+   Studio** shortcut on your Desktop.
+5. A three-step welcome opens: **Open songs folder**, **Play the demo**, **Pick your game window**.
    *Play the demo* only makes sound (Preview); it never sends a key to your own window.
-5. Press **Play** (or F4) after clicking into your game. **Stop** is F5, **Panic** is F6.
+6. Press **Play** (or F4) after clicking into your game. **Stop** is F5, **Panic** is F6.
 
 ![The Play page](docs/screenshot.png)
 
 ## 60-second quick start
 
 1. **Open the songs folder** from the welcome (or the Song card) and drop your `.txt` sheets in.
-   The .exe copies six tiny demo songs there on the first launch (from source they stay in
+   The app copies six tiny demo songs there on the first launch (from source they stay in
    `tests/songs`, which is what *Play the demo* uses).
 2. Pick a song in the **Library** (or paste a sheet into the editor) and press **Load**.
 3. Click **Pick window** on the Game card and choose your game by part of its title.
@@ -79,7 +89,9 @@ opt-in and keeps its own bindings, so your F-key layout is never changed silentl
 
 ## Where your files live
 
-The app keeps its data in one folder:
+The installer puts the program itself in `%LOCALAPPDATA%\Programs\Auto Piano Studio`; songs and
+settings always live in the data folder below, so installing, updating or uninstalling the program
+never touches your library. The app keeps its data in one folder:
 
 | How you run it | Data folder |
 |----------------|-------------|
@@ -90,7 +102,7 @@ The app keeps its data in one folder:
 
 `%LOCALAPPDATA%` is used because Desktop, Documents and OneDrive are synced (and
 Defender's Controlled Folder Access blocks unsigned writes there). If it is not writable, the app
-falls back to `%TEMP%\AutoPianoStudio` and the About card says so. It never writes into
+falls back to `%TEMP%\AutoPianoStudio` and the About card says so. It never writes songs into
 `C:\Program Files`.
 
 Inside it:
@@ -189,11 +201,12 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
 * **Song analysis:** difficulty (0-100), peak notes/second, key range and estimated key.
 * **System tray:** Show window, Play/pause, Preview, Quit (skipped when there is no tray).
 * **Check for updates** (About card) opens the Releases page - the app never checks on its own and
-  never updates itself.
+  never updates itself. **Create desktop shortcut** (same card) works in the standalone and portable
+  builds too.
 
 Module map: `paths.py` (the one owner of every file location), `safety.py` (key release + crash log),
 `song_export.py` (sheet/project/pack export), `midi_export.py` / `midi_import.py`, `game_profiles.py`,
-`single_instance.py`, `welcome.py`, `selftest.py`, `version.py`; `tokens.py`, `themes.py`, `qss.py` +
+`single_instance.py`, `shortcut.py`, `welcome.py`, `selftest.py`, `version.py`; `tokens.py`, `themes.py`, `qss.py` +
 `style.py`, `icons.py`, `widgets.py` + `containers.py`, `pages.py`, `ui.py`, `hud.py` + `hud_layout.py`,
 `miniplayer.py`, `theme_editor.py`, `layout_modes.py`, `prefs.py`; `library.py`, `library_ui.py`,
 `history.py`, `sheet_tools.py`, `categories.py`, `editor_tools.py`; `phase3.py`, `phase3_ui.py`,
@@ -267,11 +280,15 @@ pip install -r requirements-dev.txt
 pyinstaller --noconfirm AutoPianoStudio.spec
 pyinstaller --noconfirm AutoPianoStudio-portable.spec
 dist\AutoPianoStudio.exe --selftest
+powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ```
 
 `requirements-dev.txt` pins PyInstaller, `pyinstaller-hooks-contrib` and PySide6 exactly. The icon is
-generated by `py -3.13 tools/make_icons.py`; the Windows version resource is generated from
-`version.py` at build time, so the .exe's Properties always match `--version`.
+generated by `py -3.13 tools/make_icons.py` (the `.ico` has 16-256 px entries used by the exe and the
+installer); the Windows version resource is generated from `version.py` at build time, so the .exe's
+Properties always match `--version`. The installer build needs [Inno Setup 6](https://jrsoftware.org/isdl.php);
+the installed app does not. `tools/build_installer.ps1` finds `ISCC.exe` automatically, or pass
+`-Iscc <path>`.
 
 ## Tests
 

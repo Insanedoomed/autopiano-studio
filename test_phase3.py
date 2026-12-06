@@ -7,15 +7,18 @@ shown and no key is ever sent (the window is built with ``RecordingInput``).
 
 from __future__ import annotations
 
+import math
 import shutil
 import tempfile
 import time
 import unittest
+from array import array
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 
+import audio
 import engine as eng
 import hotkey_ui as H
 import marks as MK
@@ -615,6 +618,63 @@ class HudCountInTests(unittest.TestCase):
         self.assertFalse(hud.grab().isNull())          # it paints without an error
         hud.set_count_in(0)
         self.assertEqual(hud._count_in, 0)
+
+
+class SynthTests(unittest.TestCase):
+    """The preview piano itself: renderable notes, a safe ceiling and a soft voice steal."""
+
+    def test_every_register_renders_a_note_with_headroom_and_a_clean_tail(self) -> None:
+        for index in (0, 24, 36, 60):
+            buf = audio.render_note(index, rate=8000)
+            peak = max(abs(s) for s in buf)
+            self.assertGreater(len(buf), 0)
+            self.assertGreater(peak, 1000)
+            self.assertLess(peak, 32767)
+            self.assertEqual(buf[-1], 0)                 # the end fade never clicks
+
+    def test_loud_chords_are_limited_instead_of_clipping(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        mixer.volume = 1.0
+        for ch in "1234567890qwerty":
+            mixer.note_on(ch)
+        pcm = mixer.read(2000)
+        peak = max(abs(s) for s in array("h", pcm))
+        self.assertGreaterEqual(peak, 30000)             # it did reach the ceiling
+        self.assertLessEqual(peak, 32767)                # ...without wrapping to a click
+
+    def test_stealing_old_voices_fades_them_out_instead_of_cutting_them(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        for ch in "1234567890qwerty":
+            mixer.note_on(ch)
+        mixer.note_on("u")                                # one more than MAX_VOICES
+        self.assertGreater(mixer.voice_count(), audio.MAX_VOICES)   # the old one fades, not stops
+        mixer.read(200)                                  # the 12 ms fade has finished
+        self.assertLessEqual(mixer.voice_count(), audio.MAX_VOICES)
+
+    def test_the_demo_warms_only_the_keys_it_uses(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("t t o o p p o")
+        self.assertEqual(len(mixer._bank), 3)
+
+    def test_the_rendered_pitch_is_the_key_not_an_octave_off(self) -> None:
+        rate = 8000
+
+        def power(buf, target: float, count: int) -> float:
+            """Goertzel power of ``target`` Hz over the start of ``buf``."""
+            coeff = 2.0 * math.cos(2.0 * math.pi * target / rate)
+            s1 = s2 = 0.0
+            for i in range(count):
+                s0 = buf[i] + coeff * s1 - s2
+                s2, s1 = s1, s0
+            return s1 * s1 + s2 * s2 - coeff * s1 * s2
+
+        for index in (0, 24, 60):
+            buf = audio.render_note(index, rate=rate)
+            count = min(len(buf), rate // 2)
+            freq = audio.note_hz(index)
+            fundamental = power(buf, freq, count)
+            self.assertGreater(fundamental, power(buf, freq * 2, count) * 2, index)
+            self.assertGreater(fundamental, power(buf, freq / 2, count) * 2, index)
 
 
 class _FakeMixer:

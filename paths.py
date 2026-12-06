@@ -335,19 +335,91 @@ def demo_dir() -> Path | None:
     return local if local.is_dir() else None
 
 
+#: The sheets the first release shipped. They were written as note names (c, d, e ...)
+#: instead of the app's piano keys, so they played nonsense. An installed copy that is
+#: still exactly one of these is refreshed on the next launch; a user's edit is kept.
+_V1_DEMO_SHEETS = {
+    "Demo Twinkle": "c c g g a a g",
+    "Demo Ode": "e e f g g f e d",
+    "Demo Arpeggio": "[ceg] [dfa] [egb] [ceg] [dfa] [egb] [ceg] [dfa]",
+    "Demo Scale": "c d e f g a b C",
+    "Demo Waltz": "c e g e",
+    "Demo Chord Study": "[ceg] [dfa] [egb] [ceg] [dfa] [egb] [ceg] [dfa]",
+}
+
+
+def _demo_sheet(text: str) -> str:
+    """The part after ``---MUSIC---`` (or the whole file), without surrounding whitespace."""
+    marker = "---MUSIC---"
+    return text.split(marker, 1)[1].strip() if marker in text else text.strip()
+
+
+def _replace_demo_sheet(dest: Path, bundled: Path) -> bool:
+    """Replace only the sheet after ``---MUSIC---``; keep the user's header and newlines."""
+    try:
+        current = dest.read_bytes()
+        source = bundled.read_bytes()
+    except OSError:
+        return False
+    marker = b"---MUSIC---"
+    if marker not in current or marker not in source:
+        return False
+    head, rest = current.split(marker, 1)
+    if rest.startswith(b"\r\n"):
+        newline = b"\r\n"
+    elif rest.startswith(b"\n"):
+        newline = b"\n"
+    else:
+        newline = b"\r\n"
+    sheet = source.split(marker, 1)[1]
+    if sheet.startswith(b"\r\n"):
+        sheet = sheet[2:]
+    elif sheet.startswith(b"\n"):
+        sheet = sheet[1:]
+    tmp_name = ""
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".demo-", suffix=".tmp", dir=dest.parent)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(head + marker + newline + sheet)
+        os.replace(tmp_name, dest)             # atomic: never truncate a demo file in place
+        return True
+    except OSError:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        return False
+
+
 def install_demos(target: Path | None = None) -> int:
     """Copy the bundled demo songs into the data folder root (never overwriting).
 
-    Returns how many were written. A marker file makes this a first-run-only step.
+    Returns how many were written or refreshed. A demo that is still the first
+    release's wrong sheet is corrected even without the marker, but only its
+    ``---MUSIC---`` section changes: the user's category, delay and other header
+    lines survive. A demo whose sheet the user changed is left completely alone.
     """
     target = Path(target) if target else ensure()
     source = demo_dir()
     if source is None:
         return 0
     marker = target / DEMO_MARKER
-    if marker.exists():
-        return 0
     songs = sorted(source.glob("*.txt"))
+    refreshed = 0
+    for song in songs:
+        old_sheet = _V1_DEMO_SHEETS.get(song.stem)
+        dest = target / song.name
+        if old_sheet is None or not dest.is_file():
+            continue
+        try:
+            current = dest.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+        except OSError:
+            continue
+        if _demo_sheet(current) == old_sheet and _replace_demo_sheet(dest, song):
+            refreshed += 1
+    if marker.exists():
+        return refreshed
     written = 0
     for song in songs:
         dest = target / song.name
@@ -362,7 +434,7 @@ def install_demos(target: Path | None = None) -> int:
     # held one of the names still gets the other five on the next launch.
     if all((target / song.name).exists() for song in songs):
         try:
-            marker.write_text(f"{written} demo song(s) copied\n", encoding="utf-8")
+            marker.write_text(f"{written + refreshed} demo song(s) copied\n", encoding="utf-8")
         except OSError:
             pass
-    return written
+    return written + refreshed
