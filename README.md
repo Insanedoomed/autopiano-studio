@@ -62,9 +62,11 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 1. **Open the songs folder** from the welcome (or the Song card) and drop your `.txt` sheets in.
    The app copies six tiny demo songs there on the first launch (from source they stay in
    `tests/songs`, which is what *Play the demo* uses).
-2. Pick a song in the **Library** (or paste a sheet into the editor) and press **Load**. To add a
-   single file instead, click **Open song** in the Play tool row, drop it on the window, or launch
-   `AutoPianoStudio.exe "My Song.txt"`.
+2. Pick a song in the **Library** (or paste a sheet into the editor) and press **Load**. To add your
+   own songs, click **Add songs\u2026** on the Library page and select as many `.txt` sheets, `.json`
+   projects or `.zip` packs as you like: every one is added to the Library. **Open song** in the Play
+   tool row takes a whole selection too; a single sheet opens in the editor, where **Save** adds it.
+   Dropping several files on the window adds them as well.
 3. Click **Pick window** on the Game card and choose your game by part of its title.
 4. Click into the game, then press **F4** (Play). A 3-2-1 count-in gives you time to switch windows.
 5. **F5** stops; **F6** (Panic) stops instantly and releases every key.
@@ -135,7 +137,7 @@ menu bar.
 | **Save a copy** | Writes a new file next to the original and keeps editing the copy. The original is never touched. |
 | **Export** | Sheet `.txt` (V1-compatible), project `.json` (every header setting and mark), song pack `.zip`, or `.mid`. |
 | **Copy** | The sheet text or the V1 header text, ready to paste into a sheet site. |
-| **New / Open song / Import** | A blank song; any `.txt`/`.json`/`.zip`/`.mid`; a pack, the clipboard, or a file dropped on the window. **Open song** is also in the Play tool row. |
+| **New / Open song / Import** | A blank song; one `.txt`/`.json`/`.zip`/`.mid` for editing, or a multi-file selection added to the Library; a pack, the clipboard, or files dropped on the window. **Add songs\u2026** on the Library page always adds. **Open song** is also in the Play tool row. |
 
 * Writes are atomic (temporary file, then replace) and the previous version is kept in `.history/`.
 * Overwriting asks first, and exported file names are sanitised.

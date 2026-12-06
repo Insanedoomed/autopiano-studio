@@ -603,6 +603,85 @@ class WindowSaveExportTests(WindowCase):
         self.assertTrue(win._open_path(pack))
         self.assertEqual(len(list(self.tmp.glob("*.txt"))), count + 1)
 
+    def _sheets_to_import(self, count: int) -> list[Path]:
+        """Copies of the fixtures under new names: a folder of songs to add."""
+        out = []
+        for i, song in enumerate(self.songs[:count]):
+            path = _tmp(self) / f"Imported {i}.txt"
+            path.write_bytes(song.read_bytes())
+            out.append(path)
+        return out
+
+    def test_open_dialog_imports_every_song_when_several_are_chosen(self) -> None:
+        win = self.make()
+        paths = self._sheets_to_import(3)
+        before = len(list(self.tmp.glob("*.txt")))
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(p) for p in paths], "")):
+            win._open_dialog()
+        self.assertEqual(len(list(self.tmp.glob("*.txt"))), before + 3)
+        for i in range(3):
+            self.assertTrue((self.tmp / f"Imported {i}.txt").exists(), i)
+        self.assertEqual(set(win.library_panel.selected_names()),
+                         {"Imported 0", "Imported 1", "Imported 2"})
+        self.assertIn("Imported 3 songs", win._diag_text)
+
+    def test_open_dialog_with_one_song_still_opens_it_for_editing(self) -> None:
+        win = self.make()
+        path = self._sheets_to_import(1)[0]
+        before = len(list(self.tmp.glob("*.txt")))
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(path)], "")):
+            win._open_dialog()
+        self.assertEqual(len(list(self.tmp.glob("*.txt"))), before)
+        self.assertEqual(win.editor.toPlainText(), storage.read_song(path).sheet)
+
+    def test_add_songs_button_imports_into_the_library(self) -> None:
+        win = self.make()
+        path = self._sheets_to_import(1)[0]
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(path)], "")):
+            win.add_songs_btn.click()
+        self.assertTrue((self.tmp / "Imported 0.txt").exists())
+        self.assertIn("Imported 1 song", win._diag_text)
+
+    def test_adding_a_song_that_is_already_there_keeps_one_copy(self) -> None:
+        win = self.make()
+        path = self._sheets_to_import(1)[0]
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(path)], "")):
+            win._import_dialog()
+            win._import_dialog()
+        self.assertTrue((self.tmp / "Imported 0.txt").exists())
+        self.assertFalse((self.tmp / "Imported 0 (2).txt").exists())
+        self.assertIn("already in your library", win._diag_text)
+
+    def test_dropping_several_songs_imports_them(self) -> None:
+        from PySide6.QtCore import QMimeData, QPoint, QUrl, Qt
+        from PySide6.QtGui import QDropEvent
+        win = self.make()
+        paths = self._sheets_to_import(2)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        event = QDropEvent(QPoint(10, 10), Qt.DropAction.CopyAction, mime,
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        win.dropEvent(event)
+        for i in range(2):
+            self.assertTrue((self.tmp / f"Imported {i}.txt").exists(), i)
+
+    def test_a_bad_sheet_is_reported_without_losing_the_good_ones(self) -> None:
+        win = self.make()
+        good = self._sheets_to_import(1)[0]
+        bad = _tmp(self) / "Broken.txt"
+        bad.write_text("", encoding="utf-8")
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(good), str(bad)], "")), \
+                mock.patch.object(self.U.QMessageBox, "warning") as warning:
+            win._import_dialog()
+        self.assertTrue((self.tmp / "Imported 0.txt").exists())
+        warning.assert_called_once()
+        self.assertIn("Broken.txt", warning.call_args[0][2])
+
     def test_import_from_the_clipboard_reads_it_as_a_site_copy(self) -> None:
         win = self.make()
         QApplication.clipboard().setText("3 0 W r [ Wx ] 0 W " * 20)

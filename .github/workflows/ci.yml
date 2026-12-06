@@ -75,7 +75,7 @@ jobs:
       - name: Test the app's own install, Apps entry, Start menu shortcut and uninstall
         shell: pwsh
         run: |
-          # Both downloads can install themselves (V1.2): folder build, then one-file build.
+          # Both downloads can install themselves: folder build, then one-file build.
           .\tools\test_self_install.ps1
           .\tools\test_self_install.ps1 -Exe "dist\AutoPianoStudio.exe"
       - name: Self test the onefile exe

@@ -1146,10 +1146,81 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._set_diag(f"Opened {label} - press Save to keep it in your library")
 
     def _open_dialog(self) -> None:
-        chosen, _filter = QFileDialog.getOpenFileName(
-            self, "Open a song or pack", str(self._export_dir_start()), OPEN_FILTER)
+        chosen, _filter = QFileDialog.getOpenFileNames(
+            self, "Open songs or packs", str(self._export_dir_start()), OPEN_FILTER)
+        if not chosen:
+            return
+        paths = [Path(p) for p in chosen]
+        if len(paths) == 1:
+            self._open_path(paths[0])
+        else:
+            self._import_paths(paths)
+
+    def _import_dialog(self) -> None:
+        """The Library's Add songs button: everything chosen is copied into the library."""
+        chosen, _filter = QFileDialog.getOpenFileNames(
+            self, "Add songs to your library", str(self._export_dir_start()), OPEN_FILTER)
         if chosen:
-            self._open_path(Path(chosen))
+            self._import_paths([Path(p) for p in chosen])
+
+    def _import_paths(self, paths: list[Path]) -> int:
+        """Add ``.txt`` / ``.json`` / ``.zip`` files to the library and select them.
+
+        Unlike :meth:`_open_path` (one sheet, opened in the editor without being
+        copied), this is the bulk path: every readable song is written into the
+        library, and a song that is already there is selected instead of being
+        duplicated under a ``(2)`` name. Files that cannot be read are reported
+        together, so one bad file does not hide the rest.
+        """
+        pending: list[storage.SongData] = []
+        kept: list[str] = []
+        errors: list[str] = []
+        for path in paths:
+            suffix = path.suffix.lower()
+            if suffix in (".mid", ".midi"):
+                errors.append(f"{path.name}: MIDI files are opened one at a time (use Open song).")
+                continue
+            try:
+                songs = song_export.load_any(path)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            for song in songs:
+                name = storage.sanitize_filename(song.name or path.stem)
+                if not name:
+                    errors.append(f"{path.name}: the song has no usable name.")
+                elif storage.song_path(self._folder, name).exists():
+                    kept.append(name)
+                else:
+                    song.name = name
+                    pending.append(song)
+        written: list[Path] = []
+        if pending:
+            try:
+                written = song_export.import_songs(pending, self._folder)
+            except OSError as exc:
+                QMessageBox.critical(self, "Import", f"Could not add the songs:\n{exc}")
+                return 0
+        names = [p.stem for p in written] + kept
+        if names:
+            self._refresh_tree(names)
+        if written:
+            message = f"Imported {len(written)} song{'s' if len(written) != 1 else ''} into your library"
+            if kept:
+                message += f"; {len(kept)} already {'were' if len(kept) != 1 else 'was'} there"
+            self._set_diag(message + ".")
+        elif kept:
+            if len(kept) == 1:
+                self._set_diag("That song is already in your library.")
+            else:
+                self._set_diag(f"Those {len(kept)} songs are already in your library.")
+        elif not errors:
+            self._set_diag("Nothing to add.")
+        if errors:
+            shown = errors[:8]
+            more = f"\n\u2026and {len(errors) - len(shown)} more." if len(errors) > len(shown) else ""
+            QMessageBox.warning(self, "Could not add some files", "\n".join(shown) + more)
+        return len(written)
 
     def _open_path(self, path: Path) -> bool:
         """Open/import a dropped or chosen file (``.txt``, ``.json``, ``.zip``, ``.mid``)."""
@@ -1267,10 +1338,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:  # noqa: N802
-        for url in event.mimeData().urls()[:12]:
-            path = Path(url.toLocalFile())
-            if path.suffix.lower() in OPEN_SUFFIXES:
-                self._open_path(path)
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls()[:12]]
+        paths = [p for p in paths if p.suffix.lower() in OPEN_SUFFIXES]
+        if len(paths) == 1:
+            self._open_path(paths[0])
+        elif paths:
+            self._import_paths(paths)
         event.acceptProposedAction()
 
     # ------------------------------------------------------ welcome / help / data

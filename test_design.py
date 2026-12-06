@@ -1343,6 +1343,22 @@ class WindowShellTests(WindowTestCase):
         self.assertGreaterEqual(pos.y(), 0)
         self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
 
+    def test_library_has_an_add_songs_button(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(5)
+        button = win.add_songs_btn
+        self.assertEqual(button.text(), "Add songs\u2026")
+        self.assertTrue(button.isVisible())
+        pos = button.mapTo(win.library_panel, QPoint(0, 0))
+        self.assertGreaterEqual(pos.x(), 0)
+        self.assertLessEqual(pos.x() + button.width(), win.library_panel.width() + 1)
+        win.resize(1600, 900)
+        self.pump(5)
+        pos = button.mapTo(win.library_panel, QPoint(0, 0))
+        self.assertLessEqual(pos.x() + button.width(), win.library_panel.width() + 1)
+
     def test_about_text_stays_inside_a_narrow_window(self) -> None:
         # The theme grid and the Layout/HUD cards make this page wider than the
         # default 800 px window. The text follows the viewport, so the install

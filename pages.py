@@ -178,7 +178,8 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.format_btn.setToolTip("Reflow the sheet to N steps per line. Only line breaks change, never the timing.")
     win.midi_btn = phase3_ui.midi_button(win)
     win.open_song_btn = Button("Open song", "import")
-    win.open_song_btn.setToolTip("Open a song or pack (.txt, .json, .zip, .mid); you can also drop files on the window")
+    win.open_song_btn.setToolTip("Open one song for editing, or add several files to your library at once "
+                                 "(.txt, .json, .zip, .mid); you can also drop files on the window")
     win.open_song_btn.clicked.connect(win._open_dialog)
     for button in (win.find_btn, win.quantize_btn, win.format_btn, win.open_song_btn):
         tools_top.addWidget(button)
@@ -477,9 +478,11 @@ def build_library_page(win: "MainWindow") -> QWidget:
 
     songs = Card("Songs", icon="library")
     win.library_panel = LibraryPanel()
+    win.library_panel.importRequested.connect(win._import_dialog)
     win.tree = win.library_panel.tree
     win.load_btn = win.library_panel.load_btn
     win.delete_btn = win.library_panel.delete_btn
+    win.add_songs_btn = win.library_panel.add_btn
     songs.add(win.library_panel, 1)
     row.addWidget(songs, 1)
 

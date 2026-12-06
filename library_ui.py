@@ -83,6 +83,7 @@ class LibraryPanel(QWidget):
                                             # "delete" | "export_pack" | "export_sheets"
     categoryAction = Signal(str, str)       # ("rename", category): from a category header row
     selectionChanged = Signal(list)
+    importRequested = Signal()              # Add songs: copy chosen files into the library
     viewChanged = Signal()                  # group / sort / filter changed (so the window can remember it)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -109,9 +110,13 @@ class LibraryPanel(QWidget):
         self.group_toggle.setChecked(True)
         self.count_label = QLabel("")
         self.count_label.setObjectName("hint")
+        self.add_btn = Button("Add songs\u2026", "import")
+        self.add_btn.setToolTip("Copy one or many .txt sheets, .json projects or .zip packs into your library")
+        self.add_btn.clicked.connect(self.importRequested.emit)
         mid.addWidget(self.group_toggle)
         mid.addStretch(1)
         mid.addWidget(self.count_label)
+        mid.addWidget(self.add_btn)
         lay.addLayout(mid)
 
         self.tree = QTreeWidget()
@@ -258,7 +263,8 @@ class LibraryPanel(QWidget):
         if selected_items:
             self.tree.scrollToItem(selected_items[0])
         total = len(self._index.names())
-        self.count_label.setText(f"{len(infos)} of {total} songs" if len(infos) != total else f"{total} songs")
+        total_text = f"{total} song" if total == 1 else f"{total} songs"
+        self.count_label.setText(f"{len(infos)} of {total_text}" if len(infos) != total else total_text)
         self._on_selection()
 
     def _make_item(self, info: L.SongInfo, variants: dict[str, tuple[str, ...]]) -> SongItem:

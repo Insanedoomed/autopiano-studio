@@ -87,8 +87,10 @@ try {
     Assert ($v.ExitCode -eq 0) "--version failed in the installed copy"
     # A windowed .exe has no stdout of its own, so the resource is the reliable check.
     $fileVersion = (Get-Item $installed).VersionInfo.ProductVersion
-    Write-Host "installed_product_version=$fileVersion"
-    Assert ($fileVersion -like "*1.2*") "wrong product version: $fileVersion"
+    $expected = (Select-String -Path (Join-Path $root "version.py") -Pattern '__version__ = "V([0-9.]+)"').
+        Matches[0].Groups[1].Value
+    Write-Host "installed_product_version=$fileVersion expected=$expected"
+    Assert ($fileVersion -like "*$expected*") "wrong product version: $fileVersion (expected $expected)"
 
     $selftest = Start-Process -FilePath $installed -ArgumentList "--selftest" -PassThru
     if (-not $selftest.WaitForExit(180000)) { $selftest.Kill(); throw "--selftest timed out" }
@@ -105,7 +107,18 @@ try {
     Write-Host "shortcut_launch=OK pids=$($startedIds -join ',')"
     Stop-Process -Id $startedIds -Force -ErrorAction SilentlyContinue
     $startedIds = @()
-    Start-Sleep -Seconds 2
+    # Stop-Process returns before Windows has dropped the app's single-instance
+    # mutex, and the uninstall refuses while any copy holds it. Wait for ours to
+    # leave (a copy from another folder is a real refusal, not a race).
+    $end = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $end) {
+        $left = @(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Path -like "$installDir*" })
+        if ($left.Count -eq 0) { break }
+        $left | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+    }
+    Start-Sleep -Seconds 1
 
     # ---- uninstall -------------------------------------------------------
     $uout = Join-Path $e2e "uninstall.out"

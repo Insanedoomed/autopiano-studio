@@ -1,5 +1,21 @@
 # Changelog
 
+## V1.3 - 2026-12-06
+
+### Adding all your songs at once
+
+* **Open songs or packs can select many files at once.** Choosing several `.txt` sheets, `.json`
+  projects or `.zip` packs now adds every readable song to the Library and selects the new rows,
+  instead of loading only the first one into the editor.
+* **Add songs… on the Library page** does the same for one file or many: everything chosen is copied
+  into your library, so it appears in the list you are looking at. A song that is already there is
+  selected instead of duplicated under a `Name (2)` file.
+* A batch import reports unreadable files together after adding the good ones, so one bad sheet does
+  not hide the rest.
+* Dropping several files on the window adds them all; a single sheet still opens in the editor, and
+  **Save** keeps it.
+* The Library count says "1 song" instead of "1 songs".
+
 ## V1.2 - 2026-12-06
 
 ### A real installed app (and a real uninstall)
