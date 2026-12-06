@@ -21,8 +21,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, QSettings, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -35,10 +35,10 @@ import tokens as K
 from containers import Card, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
-from pages import SCALE_CHOICES, scale_choice_index, scale_choice_value
+from pages import ActionRow, SCALE_CHOICES, scale_choice_index, scale_choice_value
 from prefs import Prefs, as_bool, parse_pair, parse_scale
 from style import manager
-from widgets import AccentSlider, Button, Segmented, SettingRow, Toggle
+from widgets import AccentSlider, Button, Combo, DSpin, Segmented, SettingRow, Spin, Toggle
 
 _app = QApplication.instance() or QApplication([])
 _app.setStyle("Fusion")
@@ -726,6 +726,91 @@ class WidgetTests(unittest.TestCase):
         s.setValue(12)
         QTest.keyClick(s, Qt.Key.Key_Right)
         self.assertEqual(seen, [12, 13])
+
+    @staticmethod
+    def _wheel(widget) -> None:
+        pos = QPointF(widget.width() / 2, widget.height() / 2)
+        event = QWheelEvent(pos, pos, QPoint(), QPoint(0, -120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(widget, event)
+
+    def test_wheel_over_value_controls_scrolls_instead_of_changing_them(self) -> None:
+        slider = AccentSlider()
+        slider.setRange(0, 100)
+        slider.setValue(50)
+        slider.resize(300, 24)
+        slider.show()
+        self._wheel(slider)
+        self.assertEqual(slider.value(), 50)
+
+        combo = Combo()
+        combo.addItems(["a", "b", "c"])
+        combo.setCurrentIndex(0)
+        combo.resize(200, 32)
+        combo.show()
+        self._wheel(combo)
+        self.assertEqual(combo.currentIndex(), 0)
+
+        spin = Spin()
+        spin.setRange(0, 100)
+        spin.setValue(50)
+        spin.resize(120, 32)
+        spin.show()
+        self._wheel(spin)
+        self.assertEqual(spin.value(), 50)
+
+        dspin = DSpin()
+        dspin.setRange(0.0, 100.0)
+        dspin.setValue(50.0)
+        dspin.resize(120, 32)
+        dspin.show()
+        self._wheel(dspin)
+        self.assertEqual(dspin.value(), 50.0)
+
+    def test_action_buttons_stack_when_the_drawer_is_too_narrow(self) -> None:
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        first, second = Button("Save"), Button("Save a copy")
+        row = ActionRow(first, second)
+        lay.addWidget(row)
+        host.setFixedWidth(220)
+        host.show()
+        QApplication.processEvents()
+        self.assertLessEqual(row.width(), 220)
+        self.assertTrue(row.is_stacked())
+        self.assertGreaterEqual(second.y(), first.y() + first.height())
+        self.assertLessEqual(second.geometry().right(), row.width())
+
+        host.setFixedWidth(500)
+        QApplication.processEvents()
+        self.assertFalse(row.is_stacked())
+        self.assertGreater(second.x(), first.x())
+        self.assertLessEqual(second.geometry().right(), row.width())
+
+    def test_wheel_over_a_value_control_scrolls_the_page(self) -> None:
+        from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        sliders = []
+        for _ in range(20):
+            slider = AccentSlider()
+            slider.setRange(0, 100)
+            slider.setValue(50)
+            lay.addWidget(slider)
+            sliders.append(slider)
+        area.setWidget(body)
+        area.resize(400, 200)
+        area.show()
+        QApplication.processEvents()
+        self.assertGreater(area.verticalScrollBar().maximum(), 0)
+        self._wheel(sliders[0])
+        QApplication.processEvents()
+        self.assertGreater(area.verticalScrollBar().value(), 0)
+        self.assertEqual(sliders[0].value(), 50)
 
     def test_every_button_variant_paints_every_state(self) -> None:
         for variant in ("primary", "secondary", "ghost", "danger"):

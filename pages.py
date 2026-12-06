@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
 
@@ -139,6 +139,51 @@ class _StackedColumns(QWidget):
 
     def is_stacked(self) -> bool:
         return bool(self._stacked)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply()
+
+
+class ActionRow(QWidget):
+    """Buttons in a row, stacked when the card is too narrow for both labels.
+
+    The side drawer is fixed-width and the UI scale grows the buttons; a plain
+    horizontal layout therefore clipped the right-hand action at some scales.
+    """
+
+    def __init__(self, *buttons: QWidget, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._buttons = buttons
+        self._stacked: bool | None = None
+        self._box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        manager.spaced(self._box, 0, 1)
+        for button in buttons:
+            self._box.addWidget(button, 1)
+        self._apply()
+
+    def _needed_width(self) -> int:
+        return (sum(b.minimumSizeHint().width() for b in self._buttons)
+                + self._box.spacing() * max(0, len(self._buttons) - 1))
+
+    def _apply(self) -> None:
+        stacked = self.width() < self._needed_width()
+        if stacked != self._stacked:
+            self._stacked = stacked
+            self._box.setDirection(QBoxLayout.Direction.TopToBottom if stacked
+                                   else QBoxLayout.Direction.LeftToRight)
+            self.updateGeometry()
+
+    def is_stacked(self) -> bool:
+        return bool(self._stacked)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        widths = [b.minimumSizeHint().width() for b in self._buttons]
+        heights = [b.minimumSizeHint().height() for b in self._buttons]
+        gap = self._box.spacing() * max(0, len(self._buttons) - 1)
+        stacked = self._stacked if self._stacked is not None else self.width() < self._needed_width()
+        return QSize(max(widths, default=0), (sum(heights) + gap) if stacked
+                     else max(heights, default=0))
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -311,27 +356,20 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.category_combo.addItem("General")
     win.category_combo.setToolTip("Saved with the song when you press Save new or Update current")
     song.add(field("Category", win.category_combo, "Type a new name to start a new category."))
-    br = _hbox(1)
     win.save_btn = Button("Save", "save", variant="primary")
     win.save_btn.setToolTip("Save this sheet into the song you loaded (or name it the first time)")
     win.save_btn.clicked.connect(win._save)
     win.save_copy_btn = Button("Save a copy", "copy")
     win.save_copy_btn.setToolTip("Save as a new file; the loaded original is left exactly as it is")
     win.save_copy_btn.clicked.connect(win._save_copy)
-    br.addWidget(win.save_btn, 1)
-    br.addWidget(win.save_copy_btn, 1)
-    song.add(br)
-    ex = _hbox(1)
+    song.add(ActionRow(win.save_btn, win.save_copy_btn))
     win.export_btn = Button("Export", "export")
     win.export_btn.setToolTip("Sheet .txt, project .json, song pack .zip or MIDI")
     win.export_btn.clicked.connect(win._export_menu)
     win.copy_btn = Button("Copy", "copy")
     win.copy_btn.setToolTip("Copy the sheet (or the V1 text) to the clipboard")
     win.copy_btn.clicked.connect(win._copy_menu)
-    ex.addWidget(win.export_btn, 1)
-    ex.addWidget(win.copy_btn, 1)
-    song.add(ex)
-    io = _hbox(1)
+    song.add(ActionRow(win.export_btn, win.copy_btn))
     win.new_btn = Button("New")
     win.new_btn.setToolTip("Start a new, empty song")
     win.new_btn.clicked.connect(win._new_song)
@@ -341,9 +379,7 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.import_btn = Button("Import")
     win.import_btn.setToolTip("Import from a file or from the clipboard; drop files on the window too")
     win.import_btn.clicked.connect(win._import_menu)
-    for button in (win.new_btn, win.open_btn, win.import_btn):
-        io.addWidget(button, 1)
-    song.add(io)
+    song.add(ActionRow(win.new_btn, win.open_btn, win.import_btn))
     win.history_btn = Button("Version history", "history")
     win.history_btn.setToolTip("Earlier saved versions of this song")
     song.add(win.history_btn)

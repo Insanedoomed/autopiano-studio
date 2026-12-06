@@ -1,5 +1,21 @@
 # Changelog
 
+## V1.3.6 - 2026-12-06
+
+### Notes ring out, and values only move on purpose
+
+* **No more artificial note cutoff.** The 1.25 s cap is gone; a note now rings until the next
+  step's deadline and then gets its damper fade, so slow passages are not chopped short. Every key's
+  cached sample spans the full 2.4 s, and the mixer renders a longer sample on demand when a step
+  needs one, so high notes and very slow passages no longer run out of audio early. The absolute
+  deadline still prevents a note from bleeding into the next chord.
+* **The mouse wheel no longer edits values.** Scrolling over Speed, Corner rounding, Opacity,
+  Volume, the UI-scale combo, BPM/Delay fields or any other value control scrolls the page
+  instead of changing the value. Click, drag or the keyboard still adjusts them normally.
+* **Play drawer actions stack when space is tight.** Save / Save a copy, Export / Copy and
+  New / Open / Import no longer run past the card at larger UI scales; they become full-width
+  rows instead of clipped halves.
+
 ## V1.3.5 - 2026-12-06
 
 ### Preview notes stop before the next chord

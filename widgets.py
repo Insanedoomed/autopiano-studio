@@ -19,10 +19,10 @@ from __future__ import annotations
 from typing import Sequence
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout,
-                               QLabel, QPushButton, QSizePolicy, QSlider, QSpinBox, QStyle,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QCheckBox, QComboBox,
+                               QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+                               QSpinBox, QStyle, QVBoxLayout, QWidget)
 
 from icons import draw_icon
 from paintutil import accent_brush, draw_focus_ring, draw_glow, lerp, qc
@@ -31,6 +31,27 @@ from themes import mix
 
 _KEYBOARD_REASONS = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
                      Qt.FocusReason.ShortcutFocusReason)
+
+
+def _wheel_to_scroll_area(widget: QWidget, event: QWheelEvent) -> bool:
+    """Send a wheel gesture over a value control to the page that contains it.
+
+    Ignoring the event is not enough: Qt only walks up to the parent scroll area
+    for wheel events in some paths, so the page would sit still under the cursor.
+    """
+    parent = widget.parentWidget()
+    while parent is not None:
+        if isinstance(parent, QAbstractScrollArea):
+            viewport = parent.viewport()
+            pos = viewport.mapFrom(widget, event.position().toPoint())
+            forwarded = QWheelEvent(QPointF(pos), QPointF(viewport.mapToGlobal(pos)),
+                                    event.pixelDelta(), event.angleDelta(), event.buttons(),
+                                    event.modifiers(), event.phase(), event.inverted())
+            QApplication.sendEvent(viewport, forwarded)
+            event.accept()
+            return True
+        parent = parent.parentWidget()
+    return False
 
 
 class _StyledMixin:
@@ -509,6 +530,11 @@ class AccentSlider(QSlider, _StyledMixin):
             self._hover.to(0.0)
         super().leaveEvent(event)
 
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        """Let the page scroll: an accidental wheel over a slider must not change it."""
+        if not _wheel_to_scroll_area(self, event):
+            event.ignore()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
@@ -593,6 +619,10 @@ def _paint_spin_chevrons(w: QWidget) -> None:
 class Spin(QSpinBox):
     """``QSpinBox`` whose arrows are drawn with the shared chevron icon."""
 
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not _wheel_to_scroll_area(self, event):
+            event.ignore()           # scroll the page, do not edit a value by accident
+
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         _paint_spin_chevrons(self)
@@ -601,6 +631,10 @@ class Spin(QSpinBox):
 class DSpin(QDoubleSpinBox):
     """``QDoubleSpinBox`` with drawn chevrons."""
 
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not _wheel_to_scroll_area(self, event):
+            event.ignore()           # scroll the page, do not edit a value by accident
+
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         _paint_spin_chevrons(self)
@@ -608,6 +642,10 @@ class DSpin(QDoubleSpinBox):
 
 class Combo(QComboBox):
     """``QComboBox`` with a drawn chevron."""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not _wheel_to_scroll_area(self, event):
+            event.ignore()           # scroll the page instead of changing the selection
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)

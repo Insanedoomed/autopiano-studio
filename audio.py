@@ -27,8 +27,8 @@ MAX_PULL_FRAMES = 128                    # QAudioSink may ask for 8192; never re
 MAX_PARTIALS = 20                         # total sine components per note (strings included)
 NOTE_PEAK = 14000                         # headroom: a chord is caught by the soft limiter
 DEFAULT_HOLD_S = 1.2                      # direct Mixer use outside Preview still rings naturally
+NOTE_SUSTAIN_S = 2.4                     # every key has this much sample; the step deadline gates it
 RELEASE_S = 0.09                          # default damper fade; Preview shortens it to fit the step
-MAX_NOTE_S = 1.25                         # long steps stop ringing here instead of jumbling into the next
 MIN_BPM, MAX_BPM = 10.0, 600.0
 _INDEX = {ch: i for i, ch in enumerate(CHROMATIC)}
 _LIMIT = 30000.0                          # above this the mixer compresses, never clips
@@ -72,7 +72,7 @@ def _hammer(rate: int, index: int) -> list[float]:
     return out
 
 
-def render_note(index: int, rate: int = RATE) -> array:
+def render_note(index: int, rate: int = RATE, seconds: float = NOTE_SUSTAIN_S) -> array:
     """One piano-like note: detuned strings, inharmonic partials, hammer and decay.
 
     A real piano note is not a stack of equal sines: the three strings of a low
@@ -80,10 +80,12 @@ def render_note(index: int, rate: int = RATE) -> array:
     phases, the top partials die away first, and a felt hammer gives a short
     broadband knock before the tone blooms.  Those details are what separate a
     piano from an organ, so this renderer models all of them.
+
+    ``seconds`` is normally the shared cache length; a slow step asks for a
+    longer render so its gate is never silently cut off by the sample length.
     """
     freq = note_hz(index)
-    seconds = max(0.95, 2.40 - index * 0.024)
-    n = int(rate * seconds)
+    n = max(1, int(rate * max(0.2, seconds)))
     attack = max(1, int(rate * 0.0025))
     stiffness = _inharmonicity(index)
     rng = random.Random(104729 + index * 7919)
@@ -275,19 +277,20 @@ class Mixer:
 
     # ---- notes and clicks ----------------------------------------------------------
 
-    def _note(self, index: int) -> array:
+    def _note(self, index: int, min_seconds: float = 0.0) -> array:
         with self._bank_lock:
             buf = self._bank.get(index)
             generation = self._generation
             rate = self.rate
-        if buf is not None:
+        if buf is not None and len(buf) >= int(min_seconds * rate):
             return buf
-        buf = render_note(index, rate)
+        target = max(NOTE_SUSTAIN_S, min_seconds + 0.05)
+        buf = render_note(index, rate, target)
         with self._bank_lock:
             retry = self._generation != generation    # the device changed while we rendered
             if not retry:
                 self._bank[index] = buf
-        return self._note(index) if retry else buf
+        return self._note(index, min_seconds) if retry else buf
 
     def warm(self, indexes: "list[int] | None" = None) -> None:
         """Render notes ahead of time (all 61 by default) so playing them never has to wait."""
@@ -325,14 +328,15 @@ class Mixer:
         index = _INDEX.get(ch)
         if index is None:
             return False
-        buf = self._note(index)
         release_max = min(1.0, max(0.005, float(release_seconds)))
+        remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
+        buf = self._note(index, (remaining or 0.0) + release_max)
         if deadline is None:
             hold = self.note_seconds if hold_seconds is None else hold_seconds
             hold = min(8.0, max(0.005, float(hold)))
             release = release_max
         else:
-            total = min(MAX_NOTE_S + release_max, deadline - time.perf_counter())
+            total = max(0.0, deadline - time.perf_counter())
             if total <= 0.002:
                 return True                 # already too late to sound in this step
             release = min(release_max, max(0.002, total * 0.25))
@@ -480,7 +484,7 @@ class SynthBackend:
         step = min(8.0, max(0.03, float(seconds)))
         release = min(RELEASE_S, max(0.015, step * 0.20))
         self.release_seconds = release
-        self.note_seconds = min(MAX_NOTE_S, max(0.025, step - release))
+        self.note_seconds = max(0.025, step - release)
         self._deadline = deadline
         self._step_gain = self._STEP_GAINS[self._steps % len(self._STEP_GAINS)]
         self._steps += 1

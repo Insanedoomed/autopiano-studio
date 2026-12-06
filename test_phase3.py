@@ -758,16 +758,17 @@ class SynthTests(unittest.TestCase):
         self.assertAlmostEqual(end0, deadline, delta=0.02)
         self.assertAlmostEqual(end1, deadline, delta=0.02)   # strum offset does not bleed
 
-    def test_a_very_long_step_caps_the_note_instead_of_ringing_into_the_next(self) -> None:
+    def test_a_very_long_step_rings_for_the_step_instead_of_being_cut_short(self) -> None:
         mixer = audio.Mixer(rate=8000)
         backend = audio.SynthBackend(mixer)
         backend.set_note_seconds(2.0)
         backend.key_down("a")
         voice = mixer._voices[-1]
         end = (voice.release_start + voice.release_len) / 8000.0
-        self.assertLessEqual(end, audio.MAX_NOTE_S + audio.RELEASE_S + 0.001)
+        self.assertAlmostEqual(end, 2.0, places=2)
+        self.assertGreater(end, 1.5)             # it is not chopped at an arbitrary 1.25 s
 
-    def test_a_long_step_deadline_is_capped_before_the_next_step(self) -> None:
+    def test_a_long_step_deadline_finishes_at_the_next_step_without_cutting_the_note(self) -> None:
         import time as _time
         mixer = audio.Mixer(rate=8000)
         mixer.warm_keys("a")
@@ -778,8 +779,46 @@ class SynthTests(unittest.TestCase):
         backend.key_down("a")
         voice = mixer._voices[-1]
         end = t0 + (voice.release_start + voice.release_len) / 8000.0
-        self.assertLess(end, deadline)
-        self.assertLessEqual(end - t0, audio.MAX_NOTE_S + audio.RELEASE_S + 0.01)
+        self.assertAlmostEqual(end, deadline, delta=0.02)
+        self.assertGreater(end - t0, 1.5)
+
+    def test_a_long_note_is_still_audible_past_the_removed_cap(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("1")
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(2.0, _time.perf_counter() + 2.0)
+        backend.key_down("1")
+        mixer.read(12000)                       # 1.5 s: past the old 1.25 s cutoff
+        later = array("h", mixer.read(3000))
+        self.assertGreater(max(abs(s) for s in later), 200)
+
+    def test_a_high_key_has_sample_left_when_a_two_second_step_needs_it(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("a")
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(2.0, _time.perf_counter() + 2.0)
+        backend.key_down("a")
+        mixer.read(12000)                       # 1.5 s into the step
+        later = array("h", mixer.read(3000))
+        self.assertGreater(max(abs(s) for s in later), 100)
+        mixer.read(16000)                       # past the 2 s deadline and damper
+        self.assertEqual(mixer.voice_count(), 0)
+
+    def test_a_three_second_step_extends_the_note_instead_of_cutting_at_the_cache(self) -> None:
+        import time as _time
+        mixer = audio.Mixer(rate=8000)
+        mixer.warm_keys("1")
+        default_len = len(mixer._bank[0]) / 8000.0
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(3.0, _time.perf_counter() + 3.0)
+        backend.key_down("1")
+        self.assertGreaterEqual(len(mixer._bank[0]) / 8000.0, 3.0)
+        self.assertGreater(len(mixer._bank[0]) / 8000.0, default_len)
+        mixer.read(21600)                       # 2.7 s into the step
+        tail = array("h", mixer.read(800))
+        self.assertGreater(max(abs(s) for s in tail), 20)
 
     def test_a_note_that_arrives_after_its_step_is_dropped(self) -> None:
         import time as _time
