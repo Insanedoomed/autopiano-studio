@@ -26,16 +26,16 @@ a new app icon, and a Play page that stays usable on smaller windows.
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio-Setup.exe` | 41,131,291 bytes (39.2 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
-| `AutoPianoStudio-portable.zip` | 59,215,448 bytes (56.5 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
-| `AutoPianoStudio.exe` | 59,111,429 bytes (56.4 MiB) | One file; download and double-click. |
+| `AutoPianoStudio-Setup.exe` | 41,634,111 bytes (39.7 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
+| `AutoPianoStudio-portable.zip` | 62,448,390 bytes (59.6 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. Unzip and run `AutoPianoStudio.exe`. |
+| `AutoPianoStudio.exe` | 60,555,681 bytes (57.8 MiB) | One file; download and double-click. |
 | `SHA256SUMS.txt` | - | SHA-256 of all three downloads. |
 
 SHA-256:
 
-* `AutoPianoStudio-Setup.exe` `dc0af85b64107538f850ad12bccb62142b6e50527ad606b3d00c917dffd1bf3d`
-* `AutoPianoStudio-portable.zip` `e558a6bbad48d93c4d33c5a9ba7e1e3936bd8d7fdbbc2379fd87d30e6ff3fe42`
-* `AutoPianoStudio.exe` `ac49c175ec1af592145407acd2cf0ca36a366372168c19ccf612cf5bb457feef`
+* `AutoPianoStudio-Setup.exe` `3f23b276b9427c87c02ac09a4c08125781333ab3a06cbc978700b4073db31707`
+* `AutoPianoStudio-portable.zip` `ee10fcbdfcb8b64e423b76eda6d60feec7cd243dbfc6eea42a8aaee78537b75e`
+* `AutoPianoStudio.exe` `f1e144417dce6d0c0c0b550bc58a65f430ce4249f3e0263301f58a0a2f2ac511`
 
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection.
 
