@@ -114,7 +114,7 @@ fails if it does not match the tag.
 Without CI (or to upload by hand):
 
 ```powershell
-gh release create v1.2 --draft --title "Auto Piano Studio V1.2" --notes-file docs/release-notes-v1.2.md `
+gh release create v1.2 --verify-tag --title "Auto Piano Studio V1.2" --notes-file docs/release-notes-v1.2.md `
   dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip dist\AutoPianoStudio-Setup.exe SHA256SUMS.txt
 ```
 
