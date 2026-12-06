@@ -35,16 +35,21 @@ and the release-on-stop safety net.
 
 ## Download
 
-| File | What it is |
-|------|------------|
-| `AutoPianoStudio-Setup.exe` | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
-| `AutoPianoStudio-portable.zip` | The same app as a folder; starts faster and is friendlier to antivirus. |
-| `AutoPianoStudio.exe` | One file; download, double-click, and accept **Install for this PC**. |
-| `SHA256SUMS.txt` | SHA-256 of all three downloads. |
+| File | Size | What it is |
+|------|------|------------|
+| `AutoPianoStudio-Setup.exe` | 41,653,823 bytes (39.7 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
+| `AutoPianoStudio-portable.zip` | 62,472,637 bytes (59.6 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
+| `AutoPianoStudio.exe` | 60,579,908 bytes (57.8 MiB) | One file; download, double-click, and accept **Install for this PC**. |
+| `SHA256SUMS.txt` | - | SHA-256 of all three downloads. |
 
-Sizes are shown on the release page. Windows 10 / 11, 64-bit. No Python, no administrator rights, no
-internet connection. The app is not code-signed, so SmartScreen may show **More info > Run anyway**
-once.
+SHA-256:
+
+* `AutoPianoStudio-Setup.exe` `d0516cfe19b4443ee0697db6ce32e8db81ce8da748710a3c5fea957df81f41d6`
+* `AutoPianoStudio-portable.zip` `7a1f408b705f787e9e06d4cb58ec4dc6ed76114db29d1ff6e9320ea3c1257a84`
+* `AutoPianoStudio.exe` `6f435f08e6888db9e7caf620d038ab34250356a984d2c5fea9914ece41eee22d`
+
+Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
+code-signed, so SmartScreen may show **More info > Run anyway** once.
 
 ## Uninstalling
 
