@@ -208,6 +208,13 @@ class LibraryPanel(QWidget):
     def filter_mode(self) -> str:
         return L.FILTERS[self.filter_seg.currentIndex()]
 
+    def show_all(self) -> None:
+        """Clear the search and return to All, so songs added just now are visible."""
+        if self.search.text():
+            self.search.clear()
+        if self.filter_seg.currentIndex() != 0:
+            self.filter_seg.setCurrentIndex(0)
+
     def sort_state(self) -> tuple[str, bool]:
         head = self.tree.header()
         col = head.sortIndicatorSection()

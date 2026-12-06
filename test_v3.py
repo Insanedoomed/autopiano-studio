@@ -656,6 +656,45 @@ class WindowSaveExportTests(WindowCase):
         self.assertFalse((self.tmp / "Imported 0 (2).txt").exists())
         self.assertIn("already in your library", win._diag_text)
 
+    def test_a_pack_opened_under_a_filter_still_shows_its_songs(self) -> None:
+        win = self.make()
+        win.show_page(1)
+        win.library_panel.filter_seg.setCurrentIndex(1)
+        self.pump(3)
+        song = storage.read_song(self.songs[0])
+        pack = _tmp(self) / "Pack.autopiano.zip"
+        pack.write_bytes(song_export.pack_bytes([song]))
+        self.assertTrue(win._open_path(pack))
+        self.assertEqual(win.library_panel.filter_mode(), "all")
+        self.assertTrue(win.library_panel.selected_names())
+
+    def test_saving_a_new_song_under_a_filter_still_shows_it(self) -> None:
+        win = self.make()
+        win.show_page(1)
+        win.library_panel.filter_seg.setCurrentIndex(1)
+        self.pump(3)
+        win.song_name.setText("Brand New")
+        win.editor.setPlainText("[abc] d e")
+        win._save()
+        self.assertEqual(win.library_panel.filter_mode(), "all")
+        self.assertIn("Brand New", win.library_panel.selected_names())
+
+    def test_imported_songs_show_up_even_with_a_filter_active(self) -> None:
+        win = self.make()
+        win.show_page(1)
+        win.library_panel.filter_seg.setCurrentIndex(1)        # Favorites only
+        win.library_panel.search.setText("zzz")
+        self.pump(3)
+        self.assertEqual(win.library_panel.tree.topLevelItemCount(), 0)
+        path = self._sheets_to_import(1)[0]
+        with mock.patch.object(self.U.QFileDialog, "getOpenFileNames",
+                               return_value=([str(path)], "")):
+            win._import_dialog()
+        self.assertEqual(win.library_panel.filter_mode(), "all")
+        self.assertEqual(win.library_panel.search.text(), "")
+        self.assertIn("Imported 0", win.library_panel.selected_names())
+        self.assertGreater(win.library_panel.tree.topLevelItemCount(), 0)
+
     def test_dropping_several_songs_imports_them(self) -> None:
         from PySide6.QtCore import QMimeData, QPoint, QUrl, Qt
         from PySide6.QtGui import QDropEvent

@@ -838,6 +838,13 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._prefs.library_filter = panel.filter_seg.currentIndex()
         self._prefs.set_library_sort(*panel.sort_state())
 
+    def _show_new_songs(self, names: list[str]) -> None:
+        """Select songs that were just written, clearing a filter that would hide them."""
+        if not names:
+            return
+        self.library_panel.show_all()
+        self._refresh_tree(names)
+
     def _refresh_tree(self, select: str | list[str] | None = None) -> None:
         """Rescan the folder (only changed files are re-read) and rebuild the table."""
         self._library.refresh()
@@ -931,7 +938,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._loaded_filename, self._loaded_category = path.name, category
         self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
-        self._refresh_tree(name)
+        self._show_new_songs([name])
         self._set_diag(f"File cataloged into local repository: {path.name}")
 
     def _update_current(self) -> None:
@@ -1004,7 +1011,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
         self.song_name.setText(stem)
         self.current_song.setText(stem)
-        self._refresh_tree(stem)
+        self._show_new_songs([stem])
         self._set_diag(f"Saved a copy: {path.name} (the earlier file was left as it was)")
 
     def _export_dir_start(self) -> Path:
@@ -1202,8 +1209,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 QMessageBox.critical(self, "Import", f"Could not add the songs:\n{exc}")
                 return 0
         names = [p.stem for p in written] + kept
-        if names:
-            self._refresh_tree(names)
+        # The Library remembers a Favorites/Recent filter and the search box; a new
+        # song would be imported and invisible, which is exactly the "they don't
+        # show up" report. Select the new rows with the whole library showing.
+        self._show_new_songs(names)
         if written:
             message = f"Imported {len(written)} song{'s' if len(written) != 1 else ''} into your library"
             if kept:
@@ -1254,7 +1263,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             except OSError as exc:
                 QMessageBox.critical(self, "Import", f"Could not add the songs:\n{exc}")
                 return False
-            self._refresh_tree([p.stem for p in written])
+            self._show_new_songs([p.stem for p in written])
             self._set_diag(f"Imported {len(written)} song(s) into your library")
             if written:
                 self._load_name(written[0].stem)

@@ -1,5 +1,14 @@
 # Changelog
 
+## V1.3.1 - 2026-12-06
+
+### Added songs stay visible
+
+* After **Add songs…**, a multi-file **Open song**, a song pack or a **Save** that creates a song, the
+  Library now clears its search and switches back to **All** before selecting the new rows. A saved
+  Favorites/Recent filter or an old search could otherwise leave freshly added songs out of sight,
+  which looked exactly like an import that did nothing.
+
 ## V1.3 - 2026-12-06
 
 ### Adding all your songs at once
