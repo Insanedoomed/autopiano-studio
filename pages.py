@@ -144,7 +144,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.format_btn = Button("Format", "queue")
     win.format_btn.setToolTip("Reflow the sheet to N steps per line. Only line breaks change, never the timing.")
     win.midi_btn = phase3_ui.midi_button(win)
-    for button in (win.find_btn, win.quantize_btn, win.format_btn):
+    win.open_song_btn = Button("Open song", "import")
+    win.open_song_btn.setToolTip("Open a song or pack (.txt, .json, .zip, .mid); you can also drop files on the window")
+    win.open_song_btn.clicked.connect(win._open_dialog)
+    for button in (win.find_btn, win.quantize_btn, win.format_btn, win.open_song_btn):
         tools_top.addWidget(button)
     tools_top.addStretch(1)
     sheet.add(tools_top)
@@ -226,6 +229,7 @@ def build_play_page(win: "MainWindow") -> QWidget:
     # At 720 px tall the transport is slightly taller than the page; let the
     # main column scroll vertically instead of hiding its bottom 47 px.
     win.main_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    win.main_scroll.setMinimumWidth(0)       # the drawer must never be pushed offscreen
     row.addWidget(win.main_scroll, 1)
 
     # ---- side panel: song / tempo / loop
@@ -353,7 +357,7 @@ def build_play_page(win: "MainWindow") -> QWidget:
     col.addWidget(phase3_ui.game_card(win))
     col.addStretch(1)
 
-    win.drawer = Drawer(_scroll(host, horizontal=True), 344)
+    win.drawer = Drawer(_scroll(host, horizontal=True), 360)
     row.addWidget(win.drawer)
     return page
 

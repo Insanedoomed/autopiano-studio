@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import re
 
-#: What people read: the first public release. Every window, the About box,
-#: ``--version``, the crash log and the .exe's Properties all show this string.
-__version__ = "V1"
+#: What people read. Every window, the About box, ``--version``, the crash log
+#: and the .exe's Properties all show this string.
+__version__ = "V1.1"
 
 #: Owner / publisher of the app (shown in the About box and in the .exe's
 #: Properties > Details as the company name).
@@ -35,9 +35,9 @@ UPDATE_CHECK_URL = RELEASES_URL
 
 
 def version_tuple() -> tuple[int, int, int]:
-    """``(1, 0, 0)`` for the Windows version resource.
+    """``(1, 1, 0)`` for the Windows version resource.
 
-    ``__version__`` is a display string ("V1"), so the digits are pulled out of
+    ``__version__`` is a display string ("V1.1"), so the digits are pulled out of
     it and padded: the .exe resource is always three numbers, as Windows wants.
     """
     numbers = [int(part) for part in re.findall(r"\d+", __version__)] or [0]

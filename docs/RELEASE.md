@@ -1,15 +1,15 @@
 # Publishing a release
 
-The repository is live at <https://github.com/Insanedoomed/autopiano-studio>. V1 (tag `v1`) is the
-current release. CI builds every `v*` tag into a published release with the files attached; review it
-afterwards and edit the page if something is off.
+The repository is live at <https://github.com/Insanedoomed/autopiano-studio>. V1.1 (tag `v1.1`) is
+the current release. CI builds every `v*` tag into a published release with the files attached; review
+it afterwards and edit the page if something is off.
 
 ## 1. The repository and the version
 
 `version.py` is the single source: `--version`, the About card, the .exe's Windows version resource
 (the specs write `build/version_info.txt`) and the docs all use it. Bump `__version__` there for a new
 release, and make sure `REPO_SLUG` still points at the right repository - it powers *Check for updates*.
-For V1 the display string is `V1` and the tag is `v1`; the Windows resource is `1.0.0.0`.
+For V1.1 the display string is `V1.1` and the tag is `v1.1`; the Windows resource is `1.1.0.0`.
 
 For a fresh fork, use its URL instead:
 
@@ -19,7 +19,7 @@ git push -u origin main
 ```
 
 and replace `Insanedoomed/autopiano-studio` in `version.py`, `README.md`, `INSTALL.md`,
-`docs/release-notes-v1.md` and `.github/ISSUE_TEMPLATE/config.yml`.
+`docs/release-notes-v1.1.md` and `.github/ISSUE_TEMPLATE/config.yml`.
 
 ## 2. Build the files
 
@@ -54,7 +54,7 @@ $lines = foreach ($f in $files) {
 ## 3. Test once on a clean Windows PC
 
 No Python, no prior install. This is the only proof the installer and the .exe are "download and run".
-Do it before calling a release final: V1 should be installed on a clean PC before it is called final.
+Do it before calling a release final: V1.1 should be installed on a clean PC before it is called final.
 
 1. Copy `AutoPianoStudio-Setup.exe` to a fresh machine (or a new Windows sandbox/VM) and unblock it
    (Properties > Unblock).
@@ -80,8 +80,8 @@ install/download) and warm start (second launch), and the data folder path. A sc
 ## 4. Tag and publish
 
 ```bash
-git tag v1
-git push origin v1
+git tag v1.1
+git push origin v1.1
 ```
 
 The **CI** workflow then runs the tests on 3.12 and 3.13, builds both executables and the installer,
@@ -89,19 +89,19 @@ runs `--selftest` plus a ten-second launch, writes `SHA256SUMS.txt` and creates 
 the tag with all four files (needs `permissions: contents: write`, already set). The checkout uses
 `fetch-depth: 0` so the tag exists for `gh release create --verify-tag`.
 
+Use `docs/release-notes-v1.1.md` as the notes for V1.1; a new tag without a matching file gets GitHub's
+generated notes. Review the release at *Releases* afterwards and replace the size/SHA-256 lines with the
+attached files' values.
+
 The release is published directly, not saved as a draft: a `--draft` release for an existing tag can come
 back internally untagged, and publishing it later invents a second tag (that is how 3.0.0 and 3.0.1 both
 came out as `untagged-...`). `gh release view --json tagName` is checked before the upload, and the job
 fails if it does not match the tag.
 
-Use `docs/release-notes-v1.md` as the notes for V1; a new tag without a matching file gets GitHub's
-generated notes. Review the release at *Releases* afterwards and replace the size/SHA-256 lines with the
-attached files' values.
-
 Without CI (or to upload by hand):
 
 ```powershell
-gh release create v1 --draft --title "Auto Piano Studio V1" --notes-file docs/release-notes-v1.md `
+gh release create v1.1 --draft --title "Auto Piano Studio V1.1" --notes-file docs/release-notes-v1.1.md `
   dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip dist\AutoPianoStudio-Setup.exe SHA256SUMS.txt
 ```
 

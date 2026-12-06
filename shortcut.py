@@ -16,6 +16,7 @@ from pathlib import Path
 import paths
 
 SHORTCUT_NAME = "Auto Piano Studio.lnk"
+SHORTCUT_DONE_KEY = "appearance/desktop_shortcut_done"
 DESKTOP_SHORTCUT_ENV = "AUTOPIANO_SHORTCUT_DESKTOP"
 _TARGET_ENV = "AUTOPIANO_SHORTCUT_TARGET"
 _ARGS_ENV = "AUTOPIANO_SHORTCUT_ARGS"
@@ -60,7 +61,7 @@ def shortcut_icon() -> str:
     return str(icon) if icon.is_file() else ""
 
 
-def create_desktop_shortcut(desktop: Path | None = None) -> tuple[bool, str]:
+def create_desktop_shortcut(desktop: Path | None = None, timeout: float = 30) -> tuple[bool, str]:
     """Create/replace ``Auto Piano Studio.lnk`` and return ``(ok, message)``.
 
     ``desktop`` is only for tests; normally Windows' known Desktop folder is
@@ -86,7 +87,7 @@ def create_desktop_shortcut(desktop: Path | None = None) -> tuple[bool, str]:
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL],
-            capture_output=True, text=True, timeout=30, env=env,
+            capture_output=True, text=True, timeout=timeout, env=env,
             creationflags=flags,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -96,3 +97,31 @@ def create_desktop_shortcut(desktop: Path | None = None) -> tuple[bool, str]:
         return False, f"Could not create the desktop shortcut. {detail}".strip()
     path = (result.stdout or "").strip() or SHORTCUT_NAME
     return True, f"Desktop shortcut created: {path}"
+
+
+def ensure_desktop_shortcut(settings=None, desktop: Path | None = None) -> tuple[bool, str]:
+    """Create the Desktop shortcut once for a frozen copy, even if the user
+    installed the portable/standalone build instead of running the setup.
+
+    The setup already creates one; this is the safety net for the downloaded
+    single .exe and the portable zip. Once it has succeeded (or the user has
+    deleted the shortcut later) the marker stops it from coming back.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False, ""
+    if settings is not None:
+        try:
+            if bool(settings.value(SHORTCUT_DONE_KEY, False, bool)):
+                return False, ""
+        except (TypeError, ValueError):
+            pass
+    # A short timeout keeps a broken PowerShell/Desktop from holding the splash
+    # screen hostage; a failure is silent and retried on the next launch.
+    ok, message = create_desktop_shortcut(desktop, timeout=12)
+    if ok and settings is not None:
+        try:
+            settings.setValue(SHORTCUT_DONE_KEY, True)
+            settings.sync()
+        except (TypeError, ValueError):
+            pass
+    return ok, message

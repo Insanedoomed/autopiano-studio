@@ -15,6 +15,7 @@ Command line::
     AutoPianoStudio.exe --selftest      headless smoke test, exit 0/1
     AutoPianoStudio.exe --safe-mode     no hotkeys, no tray (always opens)
     AutoPianoStudio.exe --version       print the version
+    AutoPianoStudio.exe song.txt        open/import a song file on launch
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import paths
 import prefs as prefs_mod
 import safety
+import shortcut
 import single_instance
 import storage
 import version
@@ -270,6 +272,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="run the headless self test and exit 0/1")
     parser.add_argument("--safe-mode", action="store_true",
                         help="start without global hotkeys and without the tray icon")
+    parser.add_argument("files", nargs="*", help=argparse.SUPPRESS)
     known, _rest = parser.parse_known_args(argv)
     return known
 
@@ -319,6 +322,11 @@ def main(argv: list[str] | None = None) -> int:
         if hotkeys is not None:
             hotkeys.start()
         window.show_initial()
+        shortcut.ensure_desktop_shortcut(window._settings)
+        for raw in args.files:
+            candidate = Path(raw).expanduser()
+            if candidate.is_file() and window._open_path(candidate):
+                break
         window.show_migration_notice(report, demos)
         window.maybe_welcome()
         return app.exec()

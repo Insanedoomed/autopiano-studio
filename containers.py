@@ -946,7 +946,11 @@ class Drawer(QWidget, _StyledMixin):
         self._layout_content()
 
     def _layout_content(self) -> None:
-        self._content.setGeometry(0, 0, self.full_width(), self.height())
+        # Use the drawer's real width, not just the target width: during the
+        # slide animation (or if a narrow window gives it less room) laying
+        # content out at full_width clips its right edge.
+        width = max(0, min(self.width(), self.full_width()))
+        self._content.setGeometry(0, 0, width, self.height())
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

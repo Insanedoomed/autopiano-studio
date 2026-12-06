@@ -19,10 +19,12 @@ them. There is no service, driver or internet access. Windows 10 or 11, 64-bit.
 
 The installer is recommended, but the app still runs without one:
 
-* **`AutoPianoStudio.exe`** - one file; download and double-click. To add a shortcut yourself, open
-  **Appearance > About and help > Create desktop shortcut**.
+* **`AutoPianoStudio.exe`** - one file; download and double-click. The first launch adds the
+  **Auto Piano Studio** Desktop shortcut automatically. **Appearance > About and help > Create desktop
+  shortcut** recreates it.
 * **`AutoPianoStudio-portable.zip`** - unzip it anywhere and run `AutoPianoStudio.exe`; starts faster
-  and antivirus products are friendlier to it. The same **Create desktop shortcut** button works there.
+  and antivirus products are friendlier to it. It also creates the Desktop shortcut on first launch,
+  and the **Create desktop shortcut** button works there.
 
 ### SmartScreen and antivirus
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## V1.1 - 2026-12-06
+
+### Desktop and opening songs
+
+* **A Desktop shortcut is now created on first launch** when a copied build has none - including the
+  portable folder and the single `.exe`. The start menu/installer shortcut is still there; the app
+  just no longer depends on the setup having created one. The first-run check is remembered, so a
+  shortcut you delete later stays deleted. *Appearance > About and help > Create desktop shortcut*
+  remains available.
+* **Open song** is now a button in the Play editor's tool row, next to Find / Chord quantizer /
+  Format, so a song file can be opened without hunting through the Song card. The Song card's
+  **Open** button and drag-and-drop onto the window all use the same dialog.
+* `AutoPianoStudio.exe "My Song.txt"` opens or imports the file on launch, so dropping a song onto a
+  desktop shortcut works. It accepts `.txt`, `.json`, `.zip`, `.mid` and `.midi`.
+
+### Play layout
+
+* The Play drawer is 16 px wider and lays its content out at the drawer's **actual** width instead of
+  the target width. The cards now have real breathing room at 1600 px and at a 90% UI scale, where
+  they previously had only a 1 px margin and could lose their right edge.
+* The main column can shrink to make room for the drawer instead of pushing it past the window edge.
+* Added layout coverage at 90%, 100% and 125% UI scale, 1280 and 1600 px wide, including a check that
+  the drawer itself ends inside the page.
+
 ## V1 - 2026-12-06
 
 ### Play layout

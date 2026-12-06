@@ -78,6 +78,17 @@ class ShortcutTests(unittest.TestCase):
         return (result.stdout or "").splitlines()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows shortcuts only")
+    def test_first_run_creates_the_shortcut_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp) / "s.ini"), QSettings.Format.IniFormat)
+            with mock.patch.object(shortcut, "create_desktop_shortcut",
+                                   return_value=(True, "created")) as create, \
+                    mock.patch.object(shortcut.sys, "frozen", True, create=True):
+                self.assertEqual(shortcut.ensure_desktop_shortcut(settings), (True, "created"))
+                self.assertEqual(shortcut.ensure_desktop_shortcut(settings), (False, ""))
+                create.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows shortcuts only")
     def test_it_creates_a_shortcut_that_launches_this_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ok, message = shortcut.create_desktop_shortcut(Path(tmp))
@@ -567,6 +578,11 @@ class WindowSaveExportTests(WindowCase):
         self.assertEqual(win.editor.toPlainText(), "")
         self.assertEqual(win._loaded_filename, "")
         self.assertEqual(win.song_name.text(), "New Track")
+
+    def test_parse_args_accepts_a_song_file_path(self) -> None:
+        args = M.parse_args(["my song.txt", "--safe-mode"])
+        self.assertEqual(args.files, ["my song.txt"])
+        self.assertTrue(args.safe_mode)
 
     def test_open_path_loads_a_txt_without_copying_it_into_the_library(self) -> None:
         win = self.make()

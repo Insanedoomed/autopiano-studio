@@ -1262,25 +1262,41 @@ class WindowShellTests(WindowTestCase):
     def test_play_side_panel_does_not_crop_its_cards(self) -> None:
         # The Song / Tempo / Preview cards used to need 538 px while the drawer
         # viewport was 332 px, so their right edge was invisible and unreachable.
+        # 90 % is the scale the 1600 px screenshot was using; it used to leave
+        # the drawer cards with only 1 px of slack.
         win = self.make()
         win.show_initial()
         win.show_page(0)
         self.pump(5)
         area = win.drawer._content
-        for width in (1280, 1600):
-            win.resize(width, 800)
-            self.pump(5)
-            self.assertLessEqual(area.widget().minimumSizeHint().width(),
-                                 area.viewport().width(), width)
-            for card in area.widget().findChildren(Card):
-                self.assertLessEqual(card.minimumSizeHint().width(), area.viewport().width(),
-                                     (width, card.key))
+        page = win.stack.currentWidget()
+        try:
+            for scale in (1.0, 0.9):
+                manager.configure(scale=scale)
+                for width in (1280, 1600):
+                    win.resize(width, 800)
+                    self.pump(5)
+                    self.assertLessEqual(area.widget().minimumSizeHint().width(),
+                                         area.viewport().width(), (scale, width))
+                    self.assertLessEqual(area.widget().width(), area.viewport().width(),
+                                         (scale, width))
+                    for card in area.widget().findChildren(Card):
+                        self.assertLessEqual(card.minimumSizeHint().width(), area.viewport().width(),
+                                             (scale, width, card.key))
+                        card_right = card.mapTo(area.viewport(), QPoint(card.width(), 0)).x()
+                        self.assertLessEqual(card_right, area.viewport().width(),
+                                             (scale, width, card.key))
+                    right = win.drawer.mapTo(page, QPoint(win.drawer.width(), 0)).x()
+                    self.assertLessEqual(right, page.width(), (scale, width))
+        finally:
+            manager.configure(scale=1.0)
 
     def test_play_layout_has_an_horizontal_fallback_at_125_percent(self) -> None:
         # A larger UI scale makes the editor wider than its column. The main
         # column must become horizontally scrollable, and the drawer cards must
         # still fit (or be reachable through the drawer's own fallback).
         win = self.make()
+        self.assertEqual(win.open_song_btn.text(), "Open song")
         try:
             manager.configure(scale=1.25)
             win.show_initial()
