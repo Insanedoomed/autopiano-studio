@@ -14,7 +14,13 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $root "dist\AutoPianoStudio-portable\AutoPianoStudio.exe" }
 if (-not (Test-Path $Exe)) { throw "missing $Exe" }
 
-$e2e = Join-Path $env:TEMP ("ap-self-install-" + $PID)
+# A hosted runner's %TEMP% can carry an 8.3 short name ("RUNNER~1"), and a
+# shortcut stores the long spelling, so a short install folder made the target
+# checks fail. cmd's cd resolves the name; install everything under the long
+# path so the folder, the shortcuts and the Apps entry agree.
+$tempRoot = (& cmd /c "cd /d `"$env:TEMP`" && cd" 2>$null).Trim()
+if (-not $tempRoot -or -not (Test-Path $tempRoot)) { $tempRoot = $env:TEMP }
+$e2e = Join-Path $tempRoot ("ap-self-install-" + $PID)
 $key = "AutoPianoStudioSelfInstallTest$PID"
 $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$key"
 $installDir = Join-Path $e2e "program"
