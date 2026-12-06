@@ -30,7 +30,10 @@ SHA-256:
 * `AutoPianoStudio.exe` `6fc3126bcb25f97d2cb39d774d0f276947a2e4edde5d54bccf9c9d9c29fef9ea`
 
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
-code-signed, so SmartScreen may show **More info > Run anyway** once.
+code-signed, so SmartScreen may show **More info > Run anyway** once. If Windows or your antivirus
+blocks the downloaded Setup, right-click it > **Properties** > **Unblock** (or run
+`Unblock-File .\AutoPianoStudio-Setup.exe` in PowerShell), then open it. The SHA-256 above confirms
+the download before you run it.
 
 ## Where the preview controls are
 

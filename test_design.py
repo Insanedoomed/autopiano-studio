@@ -1314,9 +1314,27 @@ class WindowShellTests(WindowTestCase):
         win.resize(1240, 800)
         self.pump(8)
         self.assertFalse(win.studio_columns.is_stacked())
+        try:
+            manager.configure(scale=1.25)          # the larger fonts need the stack too
+            self.pump(8)
+            self.assertTrue(win.studio_columns.is_stacked())
+        finally:
+            manager.configure(scale=1.0)
+        self.pump(8)
+        self.assertFalse(win.studio_columns.is_stacked())
+
         win.resize(1040, 680)
         self.pump(8)
         self.assertTrue(win.studio_columns.is_stacked())
+        page = win.stack.widget(2)
+        for card in win.studio_columns.findChildren(Card):
+            self.assertLessEqual(card.minimumSizeHint().width(), page.width(), card.key)
+            right = card.mapTo(page, card.rect().topRight()).x()
+            self.assertLessEqual(right, page.width(), card.key)
+        for control in win.studio_columns.findChildren(Button) + \
+                win.studio_columns.findChildren(Segmented):
+            if control.isVisible():
+                self.assertGreaterEqual(control.width(), control.minimumSizeHint().width())
 
     def test_play_layout_has_an_horizontal_fallback_at_125_percent(self) -> None:
         # A larger UI scale makes the editor wider than its column. The main
