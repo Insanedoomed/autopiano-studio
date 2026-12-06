@@ -1,5 +1,11 @@
 # Changelog
 
+## V1.3.2 - 2026-12-06
+
+* The Library's **Add songs…** button shows its full label where the row has room and the icon alone
+  (with its tooltip) in a narrow panel. At the default window size the text was clipped to half a
+  word; it is never cut off now.
+
 ## V1.3.1 - 2026-12-06
 
 ### Added songs stay visible

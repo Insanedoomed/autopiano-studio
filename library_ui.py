@@ -199,6 +199,9 @@ class LibraryPanel(QWidget):
         super().resizeEvent(event)
         self.selected_label.setVisible(self.width() >= manager.metrics.px(680))   # make room for the buttons
         self.category_btn.setText("Category" if self.width() >= manager.metrics.px(520) else "")
+        # The default 800 px window leaves this row 228 px, where the full label
+        # is clipped; icon + tooltip is readable, half a word is not.
+        self.add_btn.setText("Add songs\u2026" if self.width() >= manager.metrics.px(520) else "")
 
     # ---- data ----------------------------------------------------------------------
 

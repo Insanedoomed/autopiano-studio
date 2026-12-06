@@ -1343,19 +1343,42 @@ class WindowShellTests(WindowTestCase):
         self.assertGreaterEqual(pos.y(), 0)
         self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
 
+    def test_add_songs_button_is_icon_only_until_its_label_fits(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(8)
+        button = win.add_songs_btn
+        for width in (800, 1000):
+            win.resize(width, 900)
+            self.pump(8)
+            self.assertEqual(button.text(), "", width)
+            self.assertLessEqual(button.width(), button.sizeHint().width() + 1)
+        for width in (1200, 1600):
+            win.resize(width, 900)
+            self.pump(8)
+            self.assertEqual(button.text(), "Add songs\u2026", width)
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+
     def test_library_has_an_add_songs_button(self) -> None:
         win = self.make()
         win.show_initial()
         win.show_page(1)
-        self.pump(5)
+        win.resize(800, 800)
+        self.pump(8)
         button = win.add_songs_btn
-        self.assertEqual(button.text(), "Add songs\u2026")
         self.assertTrue(button.isVisible())
+        self.assertTrue(button.toolTip())
+        # The default 800 px window leaves no room for the label: icon only, never
+        # a clipped half word.
+        self.assertEqual(button.text(), "")
         pos = button.mapTo(win.library_panel, QPoint(0, 0))
         self.assertGreaterEqual(pos.x(), 0)
         self.assertLessEqual(pos.x() + button.width(), win.library_panel.width() + 1)
         win.resize(1600, 900)
-        self.pump(5)
+        self.pump(8)
+        self.assertEqual(button.text(), "Add songs\u2026")
+        self.assertGreaterEqual(button.width(), button.sizeHint().width())
         pos = button.mapTo(win.library_panel, QPoint(0, 0))
         self.assertLessEqual(pos.x() + button.width(), win.library_panel.width() + 1)
 
