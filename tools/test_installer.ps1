@@ -29,6 +29,14 @@ if (@(Get-Process AutoPianoStudio -ErrorAction SilentlyContinue).Count -ne 0) {
 if ($UseDefaults -and (Test-Path $installDir)) {
     throw "an app is already installed at $installDir; uninstall it before -UseDefaults"
 }
+# The setup uses one AppId, so installing to a test folder on a PC that already
+# has the app would replace that install's Apps & Features entry (and removing
+# the test copy would delete the entry). Refuse instead of damaging it.
+$registered = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSChildName -like "*B0F2A0A1-3C6D-4E2B-9A6A-1D2F7A9C4E10*" })
+if ($registered.Count -ne 0) {
+    throw "Auto Piano Studio is already registered as installed here; this test would replace its Apps & Features entry. Uninstall it first, or redirect the test with tools/test_self_install.ps1"
+}
 
 $installArgs = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
 if (-not $UseDefaults) {
@@ -140,9 +148,42 @@ try {
         $startedIds = @($apps | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
         if ($startedIds.Count -eq 0) { throw "the Desktop shortcut did not start AutoPianoStudio" }
         Write-Host "shortcut_launch=OK pids=$($startedIds -join ',')"
-        Stop-Process -Id $startedIds -Force -ErrorAction SilentlyContinue
+        # The uninstaller cannot delete an exe that is still running: kill it and
+        # wait for the process object to exit, then wait for the single-instance
+        # app to be fully gone (Windows can lag between Kill() and the handles
+        # being released).
+        foreach ($startedId in $startedIds) {
+            $proc = Get-Process -Id $startedId -ErrorAction SilentlyContinue
+            if ($proc) {
+                try { $proc.Kill() } catch { }
+                if (-not $proc.WaitForExit(15000)) { throw "the launched app did not exit" }
+            }
+        }
         $startedIds = @()
-        Start-Sleep -Seconds 1
+        $closeDeadline = (Get-Date).AddSeconds(15)
+        while ((Get-Process AutoPianoStudio -ErrorAction SilentlyContinue) -and (Get-Date) -lt $closeDeadline) {
+            Start-Sleep -Milliseconds 250
+        }
+        if (Get-Process AutoPianoStudio -ErrorAction SilentlyContinue) {
+            throw "AutoPianoStudio is still running; the uninstaller would leave files behind"
+        }
+        # Antivirus scanners keep a handle on a freshly launched exe for a few
+        # seconds. If uninstall runs then, Inno cannot delete the exe and
+        # silently leaves the folder behind until the next reboot. Wait until
+        # the exe is genuinely lock-free before uninstalling.
+        $lockDeadline = (Get-Date).AddSeconds(30)
+        while ($true) {
+            try {
+                $stream = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $stream.Close()
+                break
+            } catch {
+                if ((Get-Date) -ge $lockDeadline) {
+                    throw "the installed exe is still locked by another process (antivirus?); uninstall would leave files behind"
+                }
+                Start-Sleep -Milliseconds 250
+            }
+        }
     }
 
     $u = Start-Process -FilePath $unins -ArgumentList @(
@@ -150,11 +191,20 @@ try {
     ) -Wait -PassThru
     Write-Host "uninstall_exit=$($u.ExitCode)"
     if ($u.ExitCode -ne 0) { throw "uninstaller failed" }
-    Start-Sleep -Seconds 1
+    # Inno's uninstaller copies itself to %TEMP% and lets the clone do the work:
+    # the exit code arrives just before the clone finishes deleting files. Wait
+    # for the install folder to go away instead of assuming it is instant.
+    $uninstallDeadline = (Get-Date).AddSeconds(60)
+    while ((Test-Path $installDir) -and (Get-Date) -lt $uninstallDeadline) {
+        Start-Sleep -Milliseconds 250
+    }
     if (Test-Path $exe) { throw "exe still present after uninstall" }
     if (Test-Path $deskLnk) { throw "desktop shortcut still present after uninstall" }
     if (Test-Path $menuLnk) { throw "Start Menu shortcut still present after uninstall" }
-    if (Test-Path $installDir) { throw "install folder still present after uninstall: $installDir" }
+    if (Test-Path $installDir) {
+        $left = @(Get-ChildItem -Recurse -Force $installDir -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+        throw "install folder still present after uninstall: $installDir ($($left -join '; '))"
+    }
     if (-not (Test-Path $sentinel)) { throw "the uninstaller removed the user data folder" }
     $installed = $false
     Write-Host "user_data_preserved=OK"
