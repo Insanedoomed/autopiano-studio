@@ -5,7 +5,7 @@ settings, and keeps the Play drawer and all of its cards inside the window. Afte
 **Appearance → About** shows **Build 2026-12-07.4**, so you can confirm you are running this
 build rather than an earlier V1.3.6.
 
-![Auto Piano Studio V1.3.6 Play page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png)
+![Auto Piano Studio V1.3.6 Play page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.3.6/docs/screenshot.png)
 
 ## Highlights
 
