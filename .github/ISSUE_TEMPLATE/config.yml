@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/Insanedoomed/autopiano-studio/security/advisories/new
+    about: Please do not open a public issue for security problems. This form is private.
   - name: Install and troubleshooting
     url: https://github.com/Insanedoomed/autopiano-studio/blob/main/INSTALL.md
     about: SmartScreen, antivirus, where songs and settings live, how to update.
