@@ -1,7 +1,9 @@
 # Auto Piano Studio V1.3.6
 
 V1.3.6 fixes notes being cut short in Preview, stops accidental scrolling from changing
-settings, and keeps the Play drawer's buttons inside the window.
+settings, and keeps the Play drawer and all of its cards inside the window. After installing,
+**Appearance → About** shows **Build 2026-12-07.4**, so you can confirm you are running this
+build rather than an earlier V1.3.6.
 
 ## Highlights
 
@@ -15,25 +17,26 @@ settings, and keeps the Play drawer's buttons inside the window.
   Opacity, Volume, the UI-scale combo, BPM/Delay fields or another value control and scrolling now
   moves the page. It no longer nudges the control. Click and drag a slider, click a dropdown, or
   use the keyboard to change a value.
-* **The Play drawer is wide enough for every control.** The side panel grows from 360 to 400
-  design pixels, so the ms/BPM selector, fields and the original side-by-side action buttons stay
-  inside the card at small UI scales and with Windows font scaling.
+* **The Play drawer can no longer clip sideways.** The side panel grows from 360 to 400 design
+  pixels, its content is capped to the visible width, and the horizontal scrollbar is gone. The
+  ms/BPM selector, lower cards and the original side-by-side action buttons stay inside the card
+  at small UI scales and with Windows font scaling.
 * The piano from V1.3.4 and the no-overlap step deadline from V1.3.5 are unchanged.
 
 ## Download
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio-Setup.exe` | 41,174,628 bytes (39.3 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
-| `AutoPianoStudio-portable.zip` | 59,249,992 bytes (56.5 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
-| `AutoPianoStudio.exe` | 59,144,942 bytes (56.4 MiB) | One file; download, double-click, and accept **Install for this PC**. |
+| `AutoPianoStudio-Setup.exe` | 41,168,872 bytes (39.3 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
+| `AutoPianoStudio-portable.zip` | 59,251,158 bytes (56.5 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
+| `AutoPianoStudio.exe` | 59,147,369 bytes (56.4 MiB) | One file; download, double-click, and accept **Install for this PC**. |
 | `SHA256SUMS.txt` | - | SHA-256 of all three downloads. |
 
 SHA-256:
 
-* `AutoPianoStudio-Setup.exe` `3ee47a737deb31b3367e4613011823bd0d4729263d17c0574d8bfe67ac4200b4`
-* `AutoPianoStudio-portable.zip` `e143b6bdff97946acd7c78f8a2c4358b06ce16ea978681dd1da8da2235ef9900`
-* `AutoPianoStudio.exe` `a81ca8cc165dbd03184c988a7a7d933b1aff53778cc35ecf12bb76b06411a032`
+* `AutoPianoStudio-Setup.exe` `723cb9f616970bc0448f6896f3d020c0a378c1d6f8250161689266f62897bb06`
+* `AutoPianoStudio-portable.zip` `a2a7f6aad10ea821ef237793e5b2e08869ec994445ec9c55bb6a59810b083bb8`
+* `AutoPianoStudio.exe` `4c10e8dee87aa26f7c3b549efe63eb579fe140ea8cf6af07bad6dec4e39f505d`
 
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
 code-signed, so SmartScreen may show **More info > Run anyway** once. If Windows or your antivirus
@@ -52,9 +55,10 @@ keeps them.
 
 ## Checks
 
-* **581 tests passed** (7 skipped) in the headless suite, including long notes and high keys still
+* **582 tests passed** (7 skipped) in the headless suite, including long notes and high keys still
   audible 1.5 s into a 2 s step, a 3 s step that extends its sample, an exact 2 s deadline,
-  wheel-safe sliders/combos/spinners, page scrolling, and drawer action rows.
+  wheel-safe sliders/combos/spinners, page scrolling, drawer action rows, and a forced-oversize
+  card that must still stop at the drawer's right edge.
 * Both packaged builds pass `--selftest` and the end-to-end self-install/uninstall test in a
   temporary folder.
 * The audio was checked by waveform and timing analysis, not auditioned on speakers in the build

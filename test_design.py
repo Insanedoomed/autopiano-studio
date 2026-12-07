@@ -1324,10 +1324,10 @@ class WindowShellTests(WindowTestCase):
             self.assertFalse(win.grab().isNull())
 
     def test_play_side_panel_does_not_crop_its_cards(self) -> None:
-        # The Song / Tempo cards used to need 538 px while the drawer viewport
-        # was 332 px, so their right edge was invisible and unreachable. 90 % is
-        # the scale the 1600 px screenshot was using; it used to leave the
-        # drawer cards with only 1 px of slack.
+        # Long values used to widen the drawer cards past its viewport, so the
+        # right edge was invisible and reachable only by sideways scrolling.
+        # 90 % covers the older 1600 px screenshot; the test below covers the
+        # lower Game focus / analysis / profile cards at 75 %.
         win = self.make()
         win.show_initial()
         win.show_page(0)
@@ -1428,7 +1428,8 @@ class WindowShellTests(WindowTestCase):
             self.assertLessEqual(pos.y() + win.play_btn.height(), main.viewport().height())
             area = win.drawer._content
             self.assertEqual(area.horizontalScrollBarPolicy(),
-                             Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.assertEqual(area.horizontalScrollBar().maximum(), 0)
             for card in area.widget().findChildren(Card):
                 pos = card.mapTo(area.viewport(), QPoint(0, 0))
                 self.assertLessEqual(pos.x() + card.width(), area.viewport().width(), card.key)
@@ -1460,6 +1461,9 @@ class WindowShellTests(WindowTestCase):
                         for button in group:
                             right = button.mapTo(song, button.rect().topRight()).x()
                             self.assertLessEqual(right, song.width(), (scale, width, button.text()))
+                    self.assertEqual(area.horizontalScrollBarPolicy(),
+                                     Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                    self.assertEqual(area.horizontalScrollBar().maximum(), 0)
                     for card in (song, tempo):
                         right = card.mapTo(area.viewport(), card.rect().topRight()).x()
                         self.assertLessEqual(right, area.viewport().width(), (scale, width, card.key))
@@ -1469,6 +1473,33 @@ class WindowShellTests(WindowTestCase):
                                     win.length_edit):
                         right = control.mapTo(tempo, control.rect().topRight()).x()
                         self.assertLessEqual(right, tempo.width(), (scale, width, control))
+        finally:
+            manager.configure(scale=1.0)
+
+    def test_play_drawer_caps_oversized_content_instead_of_scrolling_sideways(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        self.pump(5)
+        area = win.drawer._content
+        games = next(card for card in area.widget().findChildren(Card) if card.key == "games")
+        analysis = next(card for card in area.widget().findChildren(Card) if card.key == "analysis")
+        try:
+            manager.configure(scale=0.75)
+            win.resize(1600, 900)
+            self.pump(5)
+            # A real value must wrap inside its card, not be clipped at the edge.
+            win.stat_key.setText("F sharp harmonic minor with a long descriptive suffix")
+            # Simulate a long Windows-font label or a wide value in a lower card.
+            win.game_note.setMinimumWidth(2000)
+            self.pump(8)
+            self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+            self.assertLessEqual(area.widget().width(), area.viewport().width())
+            right = games.mapTo(area.viewport(), games.rect().topRight()).x()
+            self.assertLessEqual(right, area.viewport().width())
+            right = win.stat_key.mapTo(analysis, win.stat_key.rect().topRight()).x()
+            self.assertLessEqual(right, analysis.width())
+            self.assertGreater(win.stat_key.height(), win.stat_key.fontMetrics().height())
         finally:
             manager.configure(scale=1.0)
 
@@ -1542,7 +1573,8 @@ class WindowShellTests(WindowTestCase):
         win.resize(800, 800)
         self.pump(5)
         viewport = area.viewport().width()
-        for label in (win.about_version, win.about_author, win.about_folder, win.install_state):
+        for label in (win.about_version, win.about_build, win.about_author, win.about_folder,
+                      win.install_state):
             self.assertTrue(label.text(), label)
             self.assertLessEqual(label.width(), viewport)
             pos = label.mapTo(area.viewport(), QPoint(0, 0))

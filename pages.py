@@ -85,13 +85,48 @@ class _FitText(QObject):
         return False
 
 
-def _scroll(inner: QWidget, horizontal: bool = False,
-            fit: tuple[QLabel, ...] = ()) -> QScrollArea:
-    """A vertical page/drawer scroll area, with an optional horizontal fallback.
+class _FitWidth(QObject):
+    """Keeps a vertical-only page/drawer content inside its viewport.
 
-    Horizontal scrolling is off by default (nothing should need it), but the
-    narrow Play drawer and main editor turn it on as-needed so a larger font or
-    label can never make the right edge unreachable again. ``fit`` labels are
+    A long value or an unbreakable label can make a card's minimum width wider
+    than the window. Without this cap the scroll area grows its content to that
+    minimum and the card's right edge is clipped offscreen. The cap makes the
+    card lay out against the visible width instead; wrapped labels then use the
+    space they actually have.
+    """
+
+    def __init__(self, area: QScrollArea, inner: QWidget) -> None:
+        super().__init__(area)
+        self._area, self._inner = area, inner
+        area.viewport().installEventFilter(self)
+        self._apply()
+
+    def _apply(self) -> None:
+        try:
+            width = self._area.viewport().width()
+            if width > 0:
+                self._inner.setMaximumWidth(width)
+        except RuntimeError:
+            pass                             # the window is being torn down
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        try:
+            viewport = self._area.viewport()
+        except RuntimeError:
+            return False                     # the window is being torn down
+        if watched is viewport and event.type() == QEvent.Type.Resize:
+            self._apply()
+        return False
+
+
+def _scroll(inner: QWidget, horizontal: bool = False,
+            fit: tuple[QLabel, ...] = (), cap_width: bool = False) -> QScrollArea:
+    """A page/drawer scroll area, vertical unless a page really needs sideways scrolling.
+
+    ``cap_width`` is for the Play drawer: it keeps the content at the visible
+    width, so a long value or a wider font cannot push a card's right edge
+    outside the window. Only the main editor and the Appearance page ask for a
+    horizontal fallback; every other page is vertical-only. ``fit`` labels are
     additionally kept inside the visible width, so wide pages stay readable.
     """
     area = QScrollArea()
@@ -102,6 +137,8 @@ def _scroll(inner: QWidget, horizontal: bool = False,
     area.setWidget(inner)
     if fit:
         _FitText(area.viewport(), fit)
+    if cap_width:
+        area._fit_width = _FitWidth(area, inner)  # type: ignore[attr-defined]
     return area
 
 
@@ -423,9 +460,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     col.addWidget(phase3_ui.game_card(win))
     col.addStretch(1)
 
-    # 360 left the Tempo card's ms/BPM selector wider than the viewport at
-    # small UI scales, so its right edge disappeared under the window frame.
-    win.drawer = Drawer(_scroll(host, horizontal=True), 400)
+    # 400 keeps the Tempo selector and the lower Game focus / analysis /
+    # profile cards comfortable. The scroll area is vertical-only and caps its
+    # content to the viewport, so a long value cannot push the right edge out.
+    win.drawer = Drawer(_scroll(host, cap_width=True), 400)
     row.addWidget(win.drawer)
     return page
 
@@ -639,6 +677,9 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     win.about_version = _label(version.version_text(), "rowtitle")
     win.about_version.setWordWrap(True)     # a long version line must not widen the card
     about.add(win.about_version)
+    win.about_build = _label(f"Build {version.BUILD}", "hint")
+    win.about_build.setWordWrap(True)
+    about.add(win.about_build)
     win.about_author = _label(f"Owner and publisher: {version.AUTHOR}", "hint")
     about.add(win.about_author)
     win.about_folder = _label(paths.describe(), "hint")
@@ -684,8 +725,8 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     # default window. The text follows the viewport so it is readable without
     # scrolling, and the horizontal bar reaches the rest of the page.
     return _scroll(host, horizontal=True,
-                   fit=(win.about_version, win.about_author, win.about_folder,
-                        win.install_state))
+                   fit=(win.about_version, win.about_build, win.about_author,
+                        win.about_folder, win.install_state))
 
 
 # --------------------------------------------------------------------------
