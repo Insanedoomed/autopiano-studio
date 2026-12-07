@@ -1403,7 +1403,7 @@ class WindowShellTests(WindowTestCase):
     def test_play_layout_has_an_horizontal_fallback_at_125_percent(self) -> None:
         # A larger UI scale makes the editor wider than its column. The main
         # column must become horizontally scrollable, and the drawer cards must
-        # still fit (or be reachable through the drawer's own fallback).
+        # still fit; the drawer itself no longer has a horizontal fallback.
         win = self.make()
         self.assertEqual(win.open_song_btn.text(), "Open song")
         try:
@@ -1449,6 +1449,8 @@ class WindowShellTests(WindowTestCase):
         try:
             for scale in (0.75, 1.0, 1.25):
                 manager.configure(scale=scale)
+                self.assertEqual(win.drawer.full_width(), manager.metrics.px(360),
+                                 "the Play panel keeps its original width")
                 for width in (1040, 1280, 1600):
                     win.resize(width, 800)
                     self.pump(5)

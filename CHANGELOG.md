@@ -12,10 +12,10 @@
 * **The mouse wheel no longer edits values.** Scrolling over Speed, Corner rounding, Opacity,
   Volume, the UI-scale combo, BPM/Delay fields or any other value control scrolls the page
   instead of changing the value. Click, drag or the keyboard still adjusts them normally.
-* **The Play drawer can no longer clip sideways.** The side panel grows from 360 to 400 design
-  pixels and its content is capped to the visible width, so no card can sit past the right edge
-  at small UI scales or with Windows font scaling. The drawer no longer scrolls horizontally,
-  and the action buttons keep their original side-by-side layout.
+* **The Play drawer can no longer clip sideways.** The panel keeps its original 360 px width,
+  but its content is capped to the visible width, so no card can sit past the right edge at small
+  UI scales or with Windows font scaling. The drawer no longer scrolls horizontally, and the
+  action buttons keep their original side-by-side layout.
 
 ## V1.3.5 - 2026-12-06
 

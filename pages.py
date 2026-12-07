@@ -86,10 +86,10 @@ class _FitText(QObject):
 
 
 class _FitWidth(QObject):
-    """Keeps a vertical-only page/drawer content inside its viewport.
+    """Keeps the Play drawer's content inside its viewport.
 
     A long value or an unbreakable label can make a card's minimum width wider
-    than the window. Without this cap the scroll area grows its content to that
+    than the panel. Without this cap the scroll area grows its content to that
     minimum and the card's right edge is clipped offscreen. The cap makes the
     card lay out against the visible width instead; wrapped labels then use the
     space they actually have.
@@ -460,10 +460,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     col.addWidget(phase3_ui.game_card(win))
     col.addStretch(1)
 
-    # 400 keeps the Tempo selector and the lower Game focus / analysis /
-    # profile cards comfortable. The scroll area is vertical-only and caps its
-    # content to the viewport, so a long value cannot push the right edge out.
-    win.drawer = Drawer(_scroll(host, cap_width=True), 400)
+    # Keep the original panel width and make the scroll area vertical-only,
+    # capped to the viewport: long values in the lower cards used to widen the
+    # content and push the right edge offscreen behind a horizontal scrollbar.
+    win.drawer = Drawer(_scroll(host, cap_width=True), 360)
     row.addWidget(win.drawer)
     return page
 

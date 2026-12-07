@@ -2,7 +2,8 @@
 
 ``--version``, the window title, the About box, the .exe version resource (see
 ``win_version_info``) and the GitHub tag all read from here. Bump ``__version__``
-and retag; nothing else.
+and retag; nothing else. ``BUILD`` distinguishes rebuilds that keep the same
+public version; it is shown only in the About box.
 
 ``REPO_SLUG`` is the only line to change once you publish: it powers the manual
 "Check for updates" button (which just opens the Releases page, no self-update).
