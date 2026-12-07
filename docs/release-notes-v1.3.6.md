@@ -1,4 +1,4 @@
-# Auto Piano Studio V1.3.6
+## About this release
 
 V1.3.6 fixes notes being cut short in Preview, stops accidental scrolling from changing
 settings, and keeps the Play drawer and all of its cards inside the window. After installing,
