@@ -13,9 +13,11 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 
 ![The Play page, showing the sheet editor, transport and Song/Tempo panel](docs/screenshot.png)
 
-▶ **[Watch: I Made an Auto Piano for Roblox (It Works)](https://www.youtube.com/watch?v=KmBkpFZTMXY)** -
-a 12-minute walkthrough by the author: install, the Play page, the editor, MIDI import, Preview and
-the HUD.
+## Watch the walkthrough
+
+▶ **[I Made an Auto Piano for Roblox (It Works)](https://www.youtube.com/watch?v=KmBkpFZTMXY)** -
+12 minutes, recorded on v1.3.5: install, the Play page, MIDI import, Preview with the metronome,
+themes and the HUD.
 
 ## Download and install (no Python needed)
 
