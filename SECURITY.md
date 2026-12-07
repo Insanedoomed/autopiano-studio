@@ -39,8 +39,9 @@ repository. It does not cover:
 * Releases are built by the **CI** workflow from a tag, not uploaded by hand.
 * CI runs the full test suite, both packaged self-tests, installer tests and both self-install tests.
 * Every release includes `SHA256SUMS.txt`; verify downloads before running them.
-* GitHub Actions workflows use pinned action commits, a read-only default token, and write access only
-  in the release job.
+* GitHub Actions workflows use pinned, GitHub-owned action commits and a read-only default token. Only
+  the build job that publishes tagged releases requests write access; fork pull requests receive a
+  read-only token.
 * Secret scanning and push protection are enabled for the repository.
 
 ## Response
