@@ -12,9 +12,8 @@
 * **The mouse wheel no longer edits values.** Scrolling over Speed, Corner rounding, Opacity,
   Volume, the UI-scale combo, BPM/Delay fields or any other value control scrolls the page
   instead of changing the value. Click, drag or the keyboard still adjusts them normally.
-* **Play drawer actions stack when space is tight.** Save / Save a copy, Export / Copy and
-  New / Open / Import no longer run past the card at larger UI scales; they become full-width
-  rows instead of clipped halves.
+* **Play drawer actions use full-width rows.** Save / Save a copy, Export / Copy and
+  New / Open / Import are one per row, so they cannot run past the card at larger UI scales.
 
 ## V1.3.5 - 2026-12-06
 

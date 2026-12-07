@@ -35,7 +35,7 @@ import tokens as K
 from containers import Card, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
-from pages import ActionRow, SCALE_CHOICES, scale_choice_index, scale_choice_value
+from pages import SCALE_CHOICES, scale_choice_index, scale_choice_value
 from prefs import Prefs, as_bool, parse_pair, parse_scale
 from style import manager
 from widgets import AccentSlider, Button, Combo, DSpin, Segmented, SettingRow, Spin, Toggle
@@ -768,27 +768,6 @@ class WidgetTests(unittest.TestCase):
         self._wheel(dspin)
         self.assertEqual(dspin.value(), 50.0)
 
-    def test_action_buttons_stack_when_the_drawer_is_too_narrow(self) -> None:
-        from PySide6.QtWidgets import QVBoxLayout, QWidget
-        host = QWidget()
-        lay = QVBoxLayout(host)
-        first, second = Button("Save"), Button("Save a copy")
-        row = ActionRow(first, second)
-        lay.addWidget(row)
-        host.setFixedWidth(220)
-        host.show()
-        QApplication.processEvents()
-        self.assertLessEqual(row.width(), 220)
-        self.assertTrue(row.is_stacked())
-        self.assertGreaterEqual(second.y(), first.y() + first.height())
-        self.assertLessEqual(second.geometry().right(), row.width())
-
-        host.setFixedWidth(500)
-        QApplication.processEvents()
-        self.assertFalse(row.is_stacked())
-        self.assertGreater(second.x(), first.x())
-        self.assertLessEqual(second.geometry().right(), row.width())
-
     def test_wheel_over_a_value_control_scrolls_the_page(self) -> None:
         from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
         area = QScrollArea()
@@ -1453,6 +1432,38 @@ class WindowShellTests(WindowTestCase):
             for card in area.widget().findChildren(Card):
                 pos = card.mapTo(area.viewport(), QPoint(0, 0))
                 self.assertLessEqual(pos.x() + card.width(), area.viewport().width(), card.key)
+        finally:
+            manager.configure(scale=1.0)
+
+    def test_play_drawer_actions_are_single_column_and_fit(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        self.pump(5)
+        area = win.drawer._content
+        song = next(card for card in area.widget().findChildren(Card) if card.key == "song")
+        tempo = next(card for card in area.widget().findChildren(Card) if card.key == "tempo")
+        groups = ((win.save_btn, win.save_copy_btn), (win.export_btn, win.copy_btn),
+                  (win.new_btn, win.open_btn, win.import_btn))
+        try:
+            for scale in (1.0, 1.25):
+                manager.configure(scale=scale)
+                for width in (1040, 1280, 1600):
+                    win.resize(width, 800)
+                    self.pump(5)
+                    for group in groups:
+                        self.assertEqual(len({b.x() for b in group}), 1,
+                                         (scale, width, group[0].text()))
+                        for above, below in zip(group, group[1:]):
+                            self.assertGreater(below.y(), above.y(),
+                                               (scale, width, above.text(), below.text()))
+                        for button in group:
+                            right = button.mapTo(song, button.rect().topRight()).x()
+                            self.assertLessEqual(right, song.width(), (scale, width, button.text()))
+                    for control in (win.mode_seg, win.delay_spin, win.bpm_spin, win.div_combo,
+                                    win.length_edit):
+                        right = control.mapTo(tempo, control.rect().topRight()).x()
+                        self.assertLessEqual(right, tempo.width(), (scale, width, control))
         finally:
             manager.configure(scale=1.0)
 

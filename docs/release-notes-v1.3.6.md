@@ -16,24 +16,23 @@ settings, and keeps the Play drawer's buttons inside the window.
   moves the page. It no longer nudges the control. Click and drag a slider, click a dropdown, or
   use the keyboard to change a value.
 * **Action buttons fit at every UI scale.** Save / Save a copy, Export / Copy and New / Open /
-  Import switch to full-width rows when the Play drawer is too narrow, instead of the right-hand
-  button running past the card.
+  Import are full-width single-column rows, so no right-hand button can run past the card.
 * The piano from V1.3.4 and the no-overlap step deadline from V1.3.5 are unchanged.
 
 ## Download
 
 | File | Size | What it is |
 |------|------|------------|
-| `AutoPianoStudio-Setup.exe` | 41,173,142 bytes (39.3 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
-| `AutoPianoStudio-portable.zip` | 59,251,401 bytes (56.5 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
-| `AutoPianoStudio.exe` | 59,147,779 bytes (56.4 MiB) | One file; download, double-click, and accept **Install for this PC**. |
+| `AutoPianoStudio-Setup.exe` | 41,173,213 bytes (39.3 MiB) | **Recommended.** Per-user installer with Desktop and Start Menu shortcuts. |
+| `AutoPianoStudio-portable.zip` | 59,247,903 bytes (56.5 MiB) | The same app as a folder; starts faster and is friendlier to antivirus. |
+| `AutoPianoStudio.exe` | 59,146,688 bytes (56.4 MiB) | One file; download, double-click, and accept **Install for this PC**. |
 | `SHA256SUMS.txt` | - | SHA-256 of all three downloads. |
 
 SHA-256:
 
-* `AutoPianoStudio-Setup.exe` `fb74cc9530309a8d7f93a2e34dd2dc0b7d8b1367befa507c1fd377a75349de1c`
-* `AutoPianoStudio-portable.zip` `761a16364f057e826d8f24eb9a5eca8564657bc86d712bf7bb3f3a4730ec8712`
-* `AutoPianoStudio.exe` `3410cce22926fd9f28b216c317ee179435a28356d091f6d95b33786c017842c2`
+* `AutoPianoStudio-Setup.exe` `4e61f78b7e88ebaca9749e50f1703ce3855d1007a65d7c6cf7f942e5f41dfd8f`
+* `AutoPianoStudio-portable.zip` `ff8fb4288c0730d2d21cd6ef0184bff871b445b317ea2c0afd986d5d5b6de08f`
+* `AutoPianoStudio.exe` `91dbf2c1c85d927c8e9ac7d020fb7276169acf169155d99205d64481fca64f5c`
 
 Windows 10 / 11, 64-bit. No Python, no administrator rights, no internet connection. The app is not
 code-signed, so SmartScreen may show **More info > Run anyway** once. If Windows or your antivirus
