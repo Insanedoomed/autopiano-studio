@@ -17,6 +17,16 @@ __pycache__/
 .idea/
 .vscode/
 
+# ---- credentials and local agent state ----
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+.freebuff/
+
 # ---- logs ----
 *.log
 crash_log.txt
