@@ -13,6 +13,10 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 
 ![The Play page, showing the sheet editor, transport and Song/Tempo panel](docs/screenshot.png)
 
+▶ **[Watch: I Made an Auto Piano for Roblox (It Works)](https://www.youtube.com/watch?v=KmBkpFZTMXY)** -
+a 12-minute walkthrough by the author: install, the Play page, the editor, MIDI import, Preview and
+the HUD.
+
 ## Download and install (no Python needed)
 
 [**Download AutoPianoStudio-Setup.exe**](https://github.com/Insanedoomed/autopiano-studio/releases/latest/download/AutoPianoStudio-Setup.exe)
