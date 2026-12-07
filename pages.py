@@ -145,16 +145,6 @@ class _StackedColumns(QWidget):
         self._apply()
 
 
-def _button_column(*buttons: QWidget) -> QWidget:
-    """Full-width buttons, one per row, so a narrow drawer can never clip one."""
-    box = QWidget()
-    lay = QVBoxLayout(box)
-    manager.spaced(lay, 0, 1)
-    for button in buttons:
-        lay.addWidget(button)
-    return box
-
-
 def _spin(lo: int, hi: int, value: int, suffix: str = "") -> Spin:
     spin = Spin()
     spin.setRange(lo, hi)
@@ -327,14 +317,20 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.save_copy_btn = Button("Save a copy", "copy")
     win.save_copy_btn.setToolTip("Save as a new file; the loaded original is left exactly as it is")
     win.save_copy_btn.clicked.connect(win._save_copy)
-    song.add(_button_column(win.save_btn, win.save_copy_btn))
+    br = _hbox(1)
+    br.addWidget(win.save_btn, 1)
+    br.addWidget(win.save_copy_btn, 1)
+    song.add(br)
     win.export_btn = Button("Export", "export")
     win.export_btn.setToolTip("Sheet .txt, project .json, song pack .zip or MIDI")
     win.export_btn.clicked.connect(win._export_menu)
     win.copy_btn = Button("Copy", "copy")
     win.copy_btn.setToolTip("Copy the sheet (or the V1 text) to the clipboard")
     win.copy_btn.clicked.connect(win._copy_menu)
-    song.add(_button_column(win.export_btn, win.copy_btn))
+    ex = _hbox(1)
+    ex.addWidget(win.export_btn, 1)
+    ex.addWidget(win.copy_btn, 1)
+    song.add(ex)
     win.new_btn = Button("New")
     win.new_btn.setToolTip("Start a new, empty song")
     win.new_btn.clicked.connect(win._new_song)
@@ -344,7 +340,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.import_btn = Button("Import")
     win.import_btn.setToolTip("Import from a file or from the clipboard; drop files on the window too")
     win.import_btn.clicked.connect(win._import_menu)
-    song.add(_button_column(win.new_btn, win.open_btn, win.import_btn))
+    io = _hbox(1)
+    for button in (win.new_btn, win.open_btn, win.import_btn):
+        io.addWidget(button, 1)
+    song.add(io)
     win.history_btn = Button("Version history", "history")
     win.history_btn.setToolTip("Earlier saved versions of this song")
     song.add(win.history_btn)
@@ -424,7 +423,9 @@ def build_play_page(win: "MainWindow") -> QWidget:
     col.addWidget(phase3_ui.game_card(win))
     col.addStretch(1)
 
-    win.drawer = Drawer(_scroll(host, horizontal=True), 360)
+    # 360 left the Tempo card's ms/BPM selector wider than the viewport at
+    # small UI scales, so its right edge disappeared under the window frame.
+    win.drawer = Drawer(_scroll(host, horizontal=True), 400)
     row.addWidget(win.drawer)
     return page
 

@@ -12,8 +12,9 @@
 * **The mouse wheel no longer edits values.** Scrolling over Speed, Corner rounding, Opacity,
   Volume, the UI-scale combo, BPM/Delay fields or any other value control scrolls the page
   instead of changing the value. Click, drag or the keyboard still adjusts them normally.
-* **Play drawer actions use full-width rows.** Save / Save a copy, Export / Copy and
-  New / Open / Import are one per row, so they cannot run past the card at larger UI scales.
+* **The Play drawer is wide enough for its controls.** The side panel grows from 360 to 400
+  design pixels, so the ms/BPM selector and other fields stay inside the card at small UI scales
+  and with Windows font scaling. The action buttons keep their original side-by-side layout.
 
 ## V1.3.5 - 2026-12-06
 

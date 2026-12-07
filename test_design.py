@@ -1435,7 +1435,7 @@ class WindowShellTests(WindowTestCase):
         finally:
             manager.configure(scale=1.0)
 
-    def test_play_drawer_actions_are_single_column_and_fit(self) -> None:
+    def test_play_drawer_actions_and_tempo_fit_inside_their_cards(self) -> None:
         win = self.make()
         win.show_initial()
         win.show_page(0)
@@ -1446,20 +1446,25 @@ class WindowShellTests(WindowTestCase):
         groups = ((win.save_btn, win.save_copy_btn), (win.export_btn, win.copy_btn),
                   (win.new_btn, win.open_btn, win.import_btn))
         try:
-            for scale in (1.0, 1.25):
+            for scale in (0.75, 1.0, 1.25):
                 manager.configure(scale=scale)
                 for width in (1040, 1280, 1600):
                     win.resize(width, 800)
                     self.pump(5)
                     for group in groups:
-                        self.assertEqual(len({b.x() for b in group}), 1,
+                        self.assertEqual(len({b.y() for b in group}), 1,
                                          (scale, width, group[0].text()))
-                        for above, below in zip(group, group[1:]):
-                            self.assertGreater(below.y(), above.y(),
-                                               (scale, width, above.text(), below.text()))
+                        for left, right in zip(group, group[1:]):
+                            self.assertGreater(right.x(), left.x(),
+                                               (scale, width, left.text(), right.text()))
                         for button in group:
                             right = button.mapTo(song, button.rect().topRight()).x()
                             self.assertLessEqual(right, song.width(), (scale, width, button.text()))
+                    for card in (song, tempo):
+                        right = card.mapTo(area.viewport(), card.rect().topRight()).x()
+                        self.assertLessEqual(right, area.viewport().width(), (scale, width, card.key))
+                        right = card.mapTo(win, card.rect().topRight()).x()
+                        self.assertLessEqual(right, win.width(), (scale, width, card.key))
                     for control in (win.mode_seg, win.delay_spin, win.bpm_spin, win.div_combo,
                                     win.length_edit):
                         right = control.mapTo(tempo, control.rect().topRight()).x()
