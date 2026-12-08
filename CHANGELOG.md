@@ -4,6 +4,23 @@
 
 ### A calmer, sharper studio, and six new themes
 
+* **The Mini Player gives the window back properly.** Leaving it used to restore a stale size: a
+  maximized window came back as a small window in the corner with the rest of the screen blank.
+  The window now returns at the size and position it had, stays maximized when it was maximized,
+  and the whole shell is laid out again before it is painted. Maximized windows also reopen
+  maximized after a restart.
+* **The sheet follows the playing line instead of fighting it.** The playing highlight scrolled by
+  a third of a page and could be yanked back to the top on the next step, which read as rapid
+  back-and-forth jumps near the bottom of a long sheet. It now scrolls a line at a time, never
+  moves a line that is already comfortably visible, catches up in one move after another page or
+  tab was showing, never chases stale geometry, and never scrolls a hidden tab.
+* **Themes are one click away.** A theme chip in the header (four palette dots, the skin's name)
+  opens the Theme card from any page. A stock V1.3.6 profile gets the new Cobalt skin once on the
+  first V1.4 run - F9 still cycles all 33 - the Theme card and the status line say how many skins
+  there are, and the HUD card names the current theme's HUD skin.
+* **A V1.4 signature.** A hairline of the theme's accent runs across the top of the window, and
+  every card header icon sits in a soft accent chip, so a theme switch is visible at a glance.
+
 * **Six new themes:** Cobalt (deep blue with a cyan edge), Sakura Night (plum and pink),
   Copper (warm brown and gold), Abyss (deep teal), Porcelain (warm light) and Cloud (cool light).
   Each carries its own HUD key colours and note style, so F9 changes the overlay too. That makes

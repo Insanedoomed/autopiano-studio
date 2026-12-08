@@ -149,6 +149,15 @@ class Prefs:
         self._s.setValue("appearance/scale", AUTO if value == AUTO else clamp_scale(float(value)))
 
     @property
+    def v14_look(self) -> bool:
+        """True once the V1.4 signature skin has been offered (one-time)."""
+        return as_bool(self._s.value("appearance/v14_look", False), False)
+
+    @v14_look.setter
+    def v14_look(self, on: bool) -> None:
+        self._s.setValue("appearance/v14_look", bool(on))
+
+    @property
     def animations(self) -> bool:
         return as_bool(self._s.value("appearance/animations", True), True)
 
@@ -180,6 +189,13 @@ class Prefs:
 
     def set_window_size(self, mode: str, w: int, h: int) -> None:
         self._s.setValue(f"window/size_{valid_mode(mode)}", f"{int(w)}x{int(h)}")
+
+    def window_maximized(self, mode: str) -> bool:
+        """Whether that layout mode's window was maximized when it was last left."""
+        return as_bool(self._s.value(f"window/maximized_{valid_mode(mode)}", False), False)
+
+    def set_window_maximized(self, mode: str, on: bool) -> None:
+        self._s.setValue(f"window/maximized_{valid_mode(mode)}", bool(on))
 
     def window_pos(self) -> tuple[int, int] | None:
         return _pos(self._s.value("window/pos", ""))

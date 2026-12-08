@@ -719,6 +719,7 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     manager.spaced(v, (0, 0, 1, 1), 2)
 
     theme = Card("Theme", icon="palette", collapsible=True, key="themes")
+    win.theme_card = theme                            # the header chip opens this card
     win.theme_grid = ThemeGrid()
     win.theme_grid.themeClicked.connect(win._on_theme_clicked)
     theme.add(win.theme_grid)
@@ -785,6 +786,9 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     win.hud_size_note = _label("", "hint")
     hud.add(field("Size", win.hud_size_seg))
     hud.add(win.hud_size_note)
+    win.hud_skin_note = _label("", "hint")
+    win.hud_skin_note.setWordWrap(True)
+    hud.add(win.hud_skin_note)
     win.opacity_slider = AccentSlider()
     win.opacity_slider.setRange(20, 100)
     win.opacity_slider.setValue(int(round(win._hud.windowOpacity() * 100)) or 85)

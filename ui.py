@@ -60,7 +60,7 @@ from theme_editor import ThemeEditor
 from themes import (Theme, ThemeRegistry, delete_custom_theme, export_json, import_json,
                     load_custom_themes, save_custom_theme)
 from tokens import auto_scale
-from widgets import Button, KeyCap
+from widgets import AccentStripe, Button, KeyCap, ThemeChip
 
 APP_TITLE = version.APP_TITLE
 
@@ -86,6 +86,10 @@ IDLE_SCRUBBER = "Timeline idle"
 PAGES = (("Play", "play"), ("Library", "library"), ("Studio", "sliders"),
          ("Appearance", "palette"), ("Hotkeys", "keyboard"))
 #: One quiet line under each page title, so a page says what it is for.
+#: The stock V1.3.6 skin, and the V1.4 skin a stock profile is moved to once.
+V14_STOCK_THEME = "Cosmic"
+V14_SIGNATURE_THEME = "Cobalt"
+
 PAGE_HINTS = ("Load a sheet, set the timing, then press Play.",
               "Search, favourite and queue the songs in your library.",
               "Shape the feel: humanize, pitch, chords and the preview synth.",
@@ -183,6 +187,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._on_space_toggled(self.space_check.isChecked())    # highlighters (timers must exist first)
         self._apply_theme(animate=False)
         self._refresh_theme_grid()
+        self._apply_v14_look()
         self._setup_library()
         self._set_mode("ms")                       # also syncs BPM display, stats and HUD context
         self._sync_appearance_controls()
@@ -200,8 +205,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         root.setObjectName("root")
         self.setCentralWidget(root)
         self.setAcceptDrops(True)                  # drop songs / packs / projects onto the window
-        outer = QHBoxLayout(root)
+        shell = QVBoxLayout(root)                  # V1.4 signature stripe above the shell
+        manager.spaced(shell, 0, 0)
+        shell.setSpacing(0)
+        self.stripe = AccentStripe()
+        shell.addWidget(self.stripe)
+        outer = QHBoxLayout()
         manager.spaced(outer, 0, 0)
+        shell.addLayout(outer, 1)
 
         self.sidebar = Sidebar()
         for label, icon in PAGES:
@@ -242,9 +253,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
             chips.addSpacing(manager.metrics.sp(1))
         head.addWidget(self.chip_box)
         top_lay.addLayout(head)
+        hint_row = QHBoxLayout()
+        manager.spaced(hint_row, 0, 1)
         self.page_hint = QLabel(PAGE_HINTS[0])
         self.page_hint.setObjectName("pagesub")
-        top_lay.addWidget(self.page_hint)
+        hint_row.addWidget(self.page_hint, 1)
+        self.theme_chip = ThemeChip()               # every page: the skin, one click away
+        self.theme_chip.clicked.connect(self._open_theme_page)
+        hint_row.addWidget(self.theme_chip, 0, Qt.AlignmentFlag.AlignRight)
+        top_lay.addLayout(hint_row)
         content.addWidget(top)
 
         self.stack = PageStack()
@@ -2397,10 +2414,28 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if override is None:
             self._prefs.theme = th.name
             self.theme_grid.set_current(th.name)
+            self.theme_chip.set_theme(th)
+            skin = th.hud
+            if getattr(self, "hud_skin_note", None) is not None:
+                self.hud_skin_note.setText(
+                    f"HUD skin: {skin.note_style} notes, "
+                    f"{int(round(max(0.4, min(1.0, skin.panel_alpha)) * 100))}% panel - it follows the theme.")
             custom = self._registry.is_custom(th.name)
             self.theme_delete_btn.setEnabled(custom)
             self.theme_hint.setText(f"{th.name}" + (" (custom theme)" if custom else "")
-                                    + " \u00b7 F9 cycles through every theme.")
+                                    + f" \u00b7 {len(self._registry)} themes \u00b7 F9 cycles.")
+
+    def _apply_v14_look(self) -> None:
+        """Give a stock V1.3.6 profile the V1.4 signature skin once, so the update is seen."""
+        if self._prefs.v14_look:
+            return
+        self._prefs.v14_look = True
+        if (self.theme.name.casefold() != V14_STOCK_THEME.casefold()
+                or self._registry.is_custom(self.theme.name)):
+            return                                   # they already chose a skin: leave it
+        self._theme_index = self._registry.index_of(V14_SIGNATURE_THEME)
+        self._apply_theme(animate=False)
+        self._set_diag(f"V1.4 look: Cobalt. F9 cycles all {len(self._registry)} themes.")
 
     def _refresh_theme_grid(self) -> None:
         self.theme_grid.set_themes(list(self._registry.themes), self.theme.name)
@@ -2501,6 +2536,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         manager.configure(scale=scale)
         if self._layout_mode != "mini" and abs(scale - old) > 1e-6:
             ratio = scale / old
+            # While maximized this only refreshes the minimum size; the resize itself
+            # is skipped so a scale change never un-maximizes the window.
             self._apply_window_size(size=(round(self.width() * ratio), round(self.height() * ratio)))
         self.stack.currentWidget().updateGeometry()
 
@@ -2521,7 +2558,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         scale = manager.metrics.scale
         self.setMinimumSize(*fit_size(mode, scale, avail, (0, 0)))
         saved = size or self._prefs.window_size(mode)
-        self.resize(*fit_size(mode, scale, avail, saved))
+        if not self.isMaximized():
+            self.resize(*fit_size(mode, scale, avail, saved))   # a maximized window resizes itself
         pos = self._prefs.window_pos() if restore_pos else None
         if pos is not None:
             point = QPoint(*pos)
@@ -2558,16 +2596,55 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.tune_btn.setVisible(not spec.drawer_pinned)
         self._silent(self.tune_btn, lambda: self.tune_btn.setChecked(False))
         self.drawer.set_open(spec.drawer_pinned, animate=not initial)
+        if not initial and (self.isMaximized() or self.isMinimized()):
+            # A mode change owns the window state: a hidden frame must go back to
+            # normal before it is resized, or leaving the Mini Player painted only
+            # a corner of a maximized window. A UI-scale change must not do this.
+            self.setWindowState(Qt.WindowState.WindowNoState)
         self._apply_window_size(restore_pos=initial)
         if not initial:
-            self.show()
+            if self._prefs.window_maximized(mode):
+                self.showMaximized()
+            else:
+                self.show()
             self.raise_()
+            self._relayout_after_show()
+
+    def _relayout_after_show(self) -> None:
+        """Lay the shell out again after a hidden resize (Mini Player -> window)."""
+        self._relayout_shell()
+        # The window manager may resize us once more after show. The receiver makes
+        # Qt drop the call if the window is closed before it runs.
+        QTimer.singleShot(0, self, self._relayout_shell)
+
+    def _relayout_shell(self) -> None:
+        if not self.isVisible():
+            return
+        central = self.centralWidget()
+        lay = central.layout()
+        if lay is not None:
+            lay.activate()
+        central.updateGeometry()
+        self.stack.updateGeometry()
+        self.update()
+
+    def _open_theme_page(self) -> None:
+        """Header theme chip -> the Appearance page with its Theme card open."""
+        self.sidebar.set_current([name for name, _icon in PAGES].index("Appearance"))
+        card = getattr(self, "theme_card", None)
+        if card is not None:
+            card.set_collapsed(False)
+        self._set_diag(f"Theme: {self.theme.name}. Click a skin to try it; F9 cycles through all "
+                       f"{len(self._registry)}.")
 
     def show_initial(self) -> None:
         """Show what the remembered layout mode asks for (main window, or just the Mini Player)."""
         if self._layout_mode == "mini":
             self.mini.place(self._prefs.mini_pos())
             self.mini.show()
+        elif self._prefs.window_maximized(self._layout_mode):
+            self.showMaximized()
+            self._relayout_after_show()
         else:
             self.show()
 
@@ -2605,6 +2682,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
     def _save_window_geometry(self) -> None:
         if self._layout_mode == "mini" or not self.isVisible():
             return
+        self._prefs.set_window_maximized(self._layout_mode, self.isMaximized())
         geo = self.normalGeometry() if self.isMaximized() else self.geometry()
         self._prefs.set_window_size(self._layout_mode, geo.width(), geo.height())
         self._prefs.set_window_pos(geo.x(), geo.y())

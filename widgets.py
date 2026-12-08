@@ -19,7 +19,8 @@ from __future__ import annotations
 from typing import Sequence
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import (QFontMetrics, QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPen,
+                           QWheelEvent)
 from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QCheckBox, QComboBox,
                                QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
                                QSpinBox, QStyle, QVBoxLayout, QWidget)
@@ -818,6 +819,137 @@ def field(label: str, control: QWidget, hint: str = "") -> QWidget:
         h.setWordWrap(True)
         lay.addWidget(h)
     return box
+
+
+class AccentStripe(QWidget, _StyledMixin):
+    """The V1.4 signature: a hairline of the theme's accent across the top.
+
+    It makes a theme switch visible at a glance even when the rest of the window
+    is covered by cards, and it costs three pixels of height.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._bind_style()
+        self._on_style()
+
+    def _on_style(self) -> None:
+        self.setFixedHeight(max(2, manager.metrics.px(3)))
+        super()._on_style()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        pal = manager.palette
+        p = QPainter(self)
+        grad = QLinearGradient(0, 0, max(1, self.width()), 0)
+        grad.setColorAt(0.0, qc(pal.accent))
+        grad.setColorAt(1.0, qc(pal.accent2 if pal.gradient else pal.accent))
+        p.fillRect(self.rect(), grad)
+        p.end()
+
+
+class ThemeChip(QWidget, _StyledMixin):
+    """The current theme as a clickable strip of its own colours.
+
+    Always in the header, so every skin is one click away from every page.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._theme = None
+        self._hover = Tween(self, self.update)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._kbd_focus = False
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._bind_style()
+        self._on_style()
+
+    def _on_style(self) -> None:
+        self.setFixedHeight(manager.metrics.px(30))
+        super()._on_style()
+
+    def set_theme(self, theme) -> None:
+        self._theme = theme
+        name = getattr(theme, "name", "Theme")
+        suffix = "" if getattr(theme, "builtin", True) else " (custom)"
+        self.setToolTip(f"Theme: {name}{suffix} - click to browse every theme")
+        self.setAccessibleName(f"Theme: {name}{suffix}")
+        self.updateGeometry()
+        self.update()
+
+    def _name_width(self) -> int:
+        name = getattr(self._theme, "name", "Theme")
+        return min(QFontMetrics(manager.font("caption", semibold=True)).horizontalAdvance(name),
+                   manager.metrics.px(120))
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        m = manager.metrics
+        dots = 4 * m.px(7) + 3 * m.px(3)
+        return QSize(m.sp(1) + dots + m.sp(1) + self._name_width() + m.sp(1) + m.px(12), m.px(30))
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover.to(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover.to(0.0)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._kbd_focus = event.reason() in _KEYBOARD_REASONS
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self._kbd_focus = False
+        super().focusOutEvent(event)
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        pal, m = manager.palette, manager.metrics
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(qc(mix(pal.border, pal.accent, 0.55 * self._hover.value)), 1))
+        p.setBrush(qc(mix(pal.raised, pal.accent, 0.10 * self._hover.value)))
+        radius = m.r("chip")
+        p.drawRoundedRect(r, radius, radius)
+        d, gap = m.px(7), m.px(3)
+        x = r.left() + m.sp(1)
+        for colour in (pal.accent, pal.accent2, pal.text, pal.surface):
+            p.setPen(QPen(qc(pal.border_hi), 1) if colour == pal.surface else Qt.PenStyle.NoPen)
+            p.setBrush(qc(colour))
+            p.drawEllipse(QRectF(x, r.center().y() - d / 2, d, d))
+            x += d + gap
+        x += m.sp(0.5)
+        text_w = r.right() - m.px(12) - x
+        font = manager.font("caption", semibold=True)
+        p.setFont(font)
+        p.setPen(qc(pal.text2 if self._hover.value < 0.5 else pal.text))
+        name = getattr(self._theme, "name", "Theme")
+        p.drawText(QRectF(x, r.top(), max(0.0, text_w), r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   QFontMetrics(font).elidedText(name, Qt.TextElideMode.ElideRight, int(max(0.0, text_w))))
+        s = m.px(12)
+        draw_icon(p, "chevron_down", QRectF(r.right() - s - m.px(3), r.center().y() - s / 2, s, s),
+                  qc(pal.text2), 1.8)
+        if self._kbd_focus:
+            draw_focus_ring(p, r, radius, pal.focus, 1.5)
+        p.end()
 
 
 class IconLabel(QWidget, _StyledMixin):

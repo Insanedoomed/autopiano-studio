@@ -199,7 +199,9 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
 * **UI scale:** Auto, or 75 % - 200 %. Applies live.
 * **33 themes** (the original nine unchanged), a theme editor with live preview and JSON
   import/export. Custom themes are saved as `Custom_Themes/<name>.json`. V1.4 adds Cobalt, Sakura
-  Night, Copper, Abyss, Porcelain and Cloud, each with its own HUD skin.
+  Night, Copper, Abyss, Porcelain and Cloud, each with its own HUD skin. The theme chip in the
+  header shows the live skin and opens the Theme card from any page; a stock V1.3.6 profile gets
+  Cobalt once on the first V1.4 run, and F9 always cycles them all.
 * **HUD 2.0:** Full, Bar, Keys and Roll styles, S/M/L/XL presets, per-theme key colours and
   note-block styles.
 * **Library:** search, *All / Favorites / Recent / Variants*, grouping by category, sortable columns,

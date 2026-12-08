@@ -1001,6 +1001,92 @@ class WindowTestCase(unittest.TestCase):
             _app.processEvents()
 
 
+class V14LookTests(WindowTestCase):
+    """The V1.4 theme chip and the one-time signature skin."""
+
+    def test_a_stock_profile_gets_the_v14_skin_once(self) -> None:
+        win = self.make()
+        self.assertEqual(win.theme.name, "Cobalt")
+        self.assertTrue(win._prefs.v14_look)
+        self.assertIn(str(len(T.THEMES)), win.theme_hint.text())
+
+    def test_a_chosen_skin_is_left_alone(self) -> None:
+        win = self.make(appearance__theme="Synthwave")
+        self.assertEqual(win.theme.name, "Synthwave")
+        self.assertTrue(win._prefs.v14_look)              # offered once, never overrides a choice
+
+    def test_the_theme_chip_opens_the_theme_card(self) -> None:
+        win = self.make()
+        win.theme_card.set_collapsed(True)
+        win.theme_chip.clicked.emit()
+        self.assertEqual(win.page_title.text(), "Appearance")
+        self.assertFalse(win.theme_card.collapsed)
+        self.assertIn(win.theme.name, win.diag.text())
+
+    def test_the_header_chip_names_the_live_theme(self) -> None:
+        win = self.make()
+        win._on_theme_clicked("Synthwave")
+        self.assertIn("Synthwave", win.theme_chip.toolTip())
+        self.assertIn("glow", win.hud_skin_note.text())
+
+
+class MiniPlayerRestoreTests(WindowTestCase):
+    """Mini Player -> window: the size, the maximized state and the layout come back."""
+
+    def test_leaving_mini_restores_the_window_size(self) -> None:
+        win = self.make()
+        win.resize(1200, 800)
+        win.show()
+        self.pump()
+        win.set_layout_mode("mini")
+        self.pump()
+        win.leave_mini()
+        self.pump()
+        self.assertTrue(win.isVisible())
+        self.assertEqual((win.width(), win.height()), (1200, 800))
+        self.assertEqual(win.centralWidget().size(), win.size())
+
+    def test_leaving_mini_keeps_a_maximized_window_maximized(self) -> None:
+        win = self.make()
+        win.showMaximized()
+        self.pump()
+        self.assertTrue(win.isMaximized())
+        win.set_layout_mode("mini")
+        self.pump()
+        self.assertTrue(win._prefs.window_maximized("full"))
+        win.leave_mini()
+        self.pump()
+        self.assertTrue(win.isMaximized())
+        self.assertEqual(win.centralWidget().size(), win.size())
+
+    def test_a_scale_change_keeps_a_maximized_window_maximized(self) -> None:
+        win = self.make()
+        win.showMaximized()
+        self.pump()
+        self.assertTrue(win.isMaximized())
+        before = win.minimumWidth()
+        win.apply_scale(2.0)
+        self.pump()
+        self.assertTrue(win.isMaximized())
+        self.assertGreater(win.minimumWidth(), before)      # the minimum follows the new scale
+        big = win.minimumWidth()
+        win.apply_scale(1.0)
+        self.pump()
+        self.assertTrue(win.isMaximized())
+        self.assertLess(win.minimumWidth(), big)
+
+    def test_a_maximized_window_reopens_maximized(self) -> None:
+        win = self.make()
+        win.showMaximized()
+        self.pump()
+        win._save_window_geometry()
+        self.settings.sync()
+        again = self.make()
+        again.show_initial()
+        self.pump()
+        self.assertTrue(again.isMaximized())
+
+
 class WindowV1CompatibilityTests(WindowTestCase):
     def test_defaults_give_the_same_play_settings_as_v1(self) -> None:
         win = self.make()
@@ -1903,7 +1989,7 @@ class WindowShellTests(WindowTestCase):
         win = self.make(appearance__theme="no such theme", layout__mode="???", appearance__scale="huge",
                         window__size_full="big", appearance__radius="x")
         win.show_initial()
-        self.assertEqual(win.theme.name, "Cosmic")
+        self.assertEqual(win.theme.name, "Cobalt")          # the V1.4 look is the new stock skin
         self.assertEqual(win._layout_mode, "full")
         self.assertTrue(win.isVisible())
 

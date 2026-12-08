@@ -32,7 +32,7 @@ import history as H
 import library as L
 import sheet_tools as ST
 import storage
-from editor_tools import FindBar, SheetEditor, SyntaxLegend, kind_formats
+from editor_tools import FindBar, SheetEditor, SyntaxLegend, follow_scroll_target, kind_formats
 from hud import HudOverlay
 from library_ui import HistoryDialog, QueueList, SongItem
 from prefs import Prefs
@@ -1128,6 +1128,58 @@ class WindowHistoryTests(WindowCase):
 # --------------------------------------------------------------------------
 # Editor tools
 # --------------------------------------------------------------------------
+
+
+class FollowScrollTests(unittest.TestCase):
+    """The playing line's scroll: one line at a time, never a jump backwards."""
+
+    def test_a_comfortable_line_does_not_move_the_sheet(self) -> None:
+        self.assertIsNone(follow_scroll_target(100, top=100, bottom=114, view=260, maximum=400, margin=8))
+
+    def test_a_line_at_the_bottom_scrolls_by_one_line(self) -> None:
+        # The scrollbar counts lines (pageStep 15 in a 260 px viewport): one line, not 14.
+        self.assertEqual(follow_scroll_target(100, top=252, bottom=266, view=260, maximum=400, margin=8,
+                                              page=15), 101)
+        # A pixel-unit scrollbar takes the pixel delta unchanged.
+        self.assertEqual(follow_scroll_target(100, top=252, bottom=266, view=260, maximum=400, margin=8),
+                         114)
+
+    def test_a_line_above_the_top_comes_back_without_overshooting(self) -> None:
+        self.assertEqual(follow_scroll_target(300, top=-30, bottom=-16, view=260, maximum=900, margin=8,
+                                              page=15), 297)
+        self.assertEqual(follow_scroll_target(300, top=-30, bottom=-16, view=260, maximum=900, margin=8),
+                         262)
+
+    def test_stale_geometry_is_never_chased(self) -> None:
+        self.assertIsNone(follow_scroll_target(100, top=-900, bottom=-886, view=260, maximum=400, margin=8))
+
+    def test_a_far_line_is_caught_up_in_one_move(self) -> None:
+        # Back from another page: the playing line is many screens below the view.
+        target = follow_scroll_target(4, top=594, bottom=608, view=253, maximum=167, margin=8, page=15)
+        self.assertEqual(target, 26)                   # 22 lines down, in one jump
+        self.assertGreater(target, 4)
+
+    def test_the_target_never_leaves_the_real_range(self) -> None:
+        self.assertEqual(follow_scroll_target(395, top=252, bottom=266, view=260, maximum=400, margin=8,
+                                              page=15), 396)
+        self.assertEqual(follow_scroll_target(400, top=252, bottom=266, view=260, maximum=400, margin=8,
+                                              page=15), None)          # already at the end
+        self.assertEqual(follow_scroll_target(2, top=-30, bottom=-16, view=260, maximum=400, margin=8,
+                                              page=15), 0)
+        self.assertIsNone(follow_scroll_target(10, top=252, bottom=266, view=260, maximum=0, margin=8,
+                                               page=15))
+
+    def test_a_hidden_editor_never_touches_its_geometry(self) -> None:
+        ed = SheetEditor("c d e f g a b c")
+        ed.resize(400, 120)
+
+        def broken(*_args):
+            raise AssertionError("a hidden editor must not read cursor geometry")
+
+        ed.cursorRect = broken
+        ed.highlight(0, 1)                             # must not raise
+        self.assertFalse(ed.isVisible())
+        self.assertEqual(len(ed._sel_play), 2)          # the highlight itself is still set
 
 
 class EditorToolTests(WindowCase):

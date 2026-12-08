@@ -67,8 +67,13 @@ class _CardHeader(QWidget, _StyledMixin):
         x = 0.0
         if self._icon:
             s = m.icon("md")
-            draw_icon(p, self._icon, QRectF(0, (self.height() - s) / 2, s, s), qc(pal.accent))
-            x = s + m.sp(1)
+            box = QRectF(0, (self.height() - s - m.px(6)) / 2, s + m.px(6), s + m.px(6))
+            p.setPen(Qt.PenStyle.NoPen)           # a soft accent chip behind the icon
+            p.setBrush(qc(pal.accent_soft))
+            p.drawRoundedRect(box, max(4.0, m.r("chip") * 0.6), max(4.0, m.r("chip") * 0.6))
+            draw_icon(p, self._icon, box.adjusted(m.px(3), m.px(3), -m.px(3), -m.px(3)),
+                      qc(pal.accent))
+            x = box.width() + m.sp(1)
         p.setFont(manager.font("title", semibold=True))
         p.setPen(qc(mix(pal.text, pal.accent, 0.25 * self._hover.value)))
         p.drawText(QRectF(x, 0, self.width() - x - m.sp(3), self.height()),

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 from bisect import bisect_right
 
 from PySide6.QtCore import QTimer, Qt, Signal
@@ -104,6 +105,43 @@ class SheetHighlighter(QSyntaxHighlighter):
             fmt = self._formats.get((span.kind, span.in_chord))
             if fmt is not None:
                 self.setFormat(lo - begin, hi - lo, fmt)
+
+
+def follow_scroll_target(value: int, top: float, bottom: float, view: int,
+                         maximum: int, margin: int, page: int = 0) -> int | None:
+    """Where to move a scrollbar so the active line stays inside the viewport.
+
+    ``value``/``maximum`` are the vertical scrollbar's; ``top``/``bottom`` the
+    active line's rect in viewport coordinates; ``view`` the viewport height and
+    ``margin`` the air kept above and below the line. Returns ``None`` when the
+    line is already comfortable, so a still line never moves the sheet.
+
+    ``QPlainTextEdit``'s vertical scrollbar counts **text lines**, not pixels
+    (its ``pageStep`` is the number of lines that fit), while ``cursorRect`` is
+    in pixels. ``page`` bridges the two. Ignoring that made the old code add a
+    pixel delta to a line counter: the sheet shot to the bottom, the next step
+    saw the line above the viewport and shot back to the top - the rapid
+    back-and-forth this replaces.
+
+    The move is the smallest one that helps - a line just below the bottom
+    scrolls by one line, not by a page - and it is clamped to the real range.
+    """
+    if view <= 0 or maximum <= 0:
+        return None
+    if bottom < -view:
+        return None                    # stale layout (a hidden tab, mid relayout): do not chase it
+    margin = max(0, min(margin, view // 3))
+    if bottom > view - margin:
+        delta = bottom - (view - margin)
+    elif top < margin:
+        delta = top - margin
+    else:
+        return None
+    per_line = view / page if 0 < page < view else 1.0
+    step = max(1, int(math.ceil(abs(delta) / max(1.0, per_line))))
+    target = value + step * (1 if delta > 0 else -1)
+    target = max(0, min(maximum, target))
+    return target if target != value else None
 
 
 class SheetEditor(QPlainTextEdit):
@@ -344,11 +382,25 @@ class SheetEditor(QPlainTextEdit):
         mark.format = fmt
         self._sel_play = [line, mark]
         self._apply_selections()
-        rect = self.cursorRect(cur)
-        view = self.viewport().height()
-        if rect.top() < 0 or rect.bottom() > view:
-            bar = self.verticalScrollBar()
-            bar.setValue(bar.value() + rect.top() - view // 3)
+        self.follow_line(cur, mark_cur)
+
+    def follow_line(self, first: QTextCursor, last: QTextCursor) -> None:
+        """Scroll just enough to keep the active line inside the viewport.
+
+        Nothing moves while the line is comfortably visible; a line at the edge
+        scrolls by one line. A hidden editor (another tab is showing) never
+        scrolls: its geometry is stale and chasing it made the sheet jump.
+        """
+        if not self.isVisible():
+            return
+        a = self.cursorRect(first)
+        b = self.cursorRect(last)
+        bar = self.verticalScrollBar()
+        target = follow_scroll_target(bar.value(), min(a.top(), b.top()), max(a.bottom(), b.bottom()),
+                                      self.viewport().height(), bar.maximum(),
+                                      max(2, a.height() // 2), bar.pageStep())
+        if target is not None:
+            bar.setValue(target)
 
     def clear_highlight(self) -> None:
         self._sel_play = []
