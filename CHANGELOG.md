@@ -36,7 +36,8 @@
 * **Swing.** A 0-60 % control in the Tempo card lengthens the first step of every pair and shortens
   the second, keeping the pair's total length where the 25 ms engine floor allows. It applies in
   ms mode only, is saved in the song's `swing:` header (ignored by V1), and leaves a 0 % song
-  byte-identical to before.
+  byte-identical to before. BPM, delay, division and swing are kept per track, so switching tracks
+  restores each song's own tempo.
 * The player path - parsing, timing, input, safety, saving and the song format - is unchanged from
   V1.3.6. This build is V1.4 for testing; it is not released yet.
 

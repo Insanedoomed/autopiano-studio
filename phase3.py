@@ -702,6 +702,7 @@ class Phase3Mixin:
         self._saved_flags.pop(self.editor.toPlainText().strip(), None)
         self._loaded_filename = ""
         self.editor.setPlainText(result.sheet)
+        self._taps.clear()                        # a new sheet is a new tap attempt
         if result.beat_div in (4, 8, 16):
             self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(result.beat_div)))
         self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(result.bpm))

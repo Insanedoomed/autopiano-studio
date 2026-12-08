@@ -102,6 +102,13 @@ class TempoTests(unittest.TestCase):
         self.assertEqual(plan.step_delay_ms, (80, 25, 80, 25))   # 20 ms would be raised by the player
         self.assertAlmostEqual(plan.duration_s(st), 0.350, places=6)
 
+    def test_exact_bpm_duration_counts_the_effective_delay_at_speed(self) -> None:
+        st = E.PlaySettings(delay_ms=100, tempo_exact=True, speed=3.0, strum_on=False,
+                            humanize_on=False, fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("[cde]"), st)
+        self.assertAlmostEqual(plan.exact_period_s(0, st), 0.130, places=6)   # 105 ms chord + 25 ms floor
+        self.assertAlmostEqual(plan.duration_s(st), plan.exact_period_s(0, st), places=6)
+
     def test_duration_counts_the_floor_at_speed_and_swing(self) -> None:
         st = E.PlaySettings(delay_ms=50, swing=0.6, speed=3.0, strum_on=False,
                             humanize_on=False, fatigue_on=False)

@@ -269,17 +269,45 @@ class WindowPhase3Tests(base.WindowTestCase):
         self.assertAlmostEqual(win._song_play_settings(swung, base).swing, 0.25)
         self.assertEqual(win._song_play_settings(straight, base).swing, 0.0)
 
-    def test_each_track_keeps_its_own_bpm_and_delay(self) -> None:
+    def test_a_queued_song_uses_its_own_division_for_tempo_marks(self) -> None:
         win = self.make()
-        win._load_name("Demo Arpeggio")
-        first = (win.bpm_spin.value(), win.delay_spin.value(), win._mode)
+        win.div_combo.setCurrentText("4")
+        song = storage.SongData(sheet="c d e", delay_ms=500, bpm=120, beat_div=8, mode="bpm",
+                                extras={"marks": "t@0=120"})
+        st = win._song_play_settings(song, win._settings_from_ui())
+        self.assertEqual(st.tempo_changes, ((0, 250),))   # 120 BPM on an eighth-note grid
+
+    def test_each_track_keeps_its_own_bpm_delay_mode_and_division(self) -> None:
+        win = self.make()
+        win._load_name("Demo Chord Study")
+        first = (win.bpm_spin.value(), win.delay_spin.value(), win._mode,
+                 int(win.div_combo.currentText()))
         win.tabs.setCurrentIndex(1)
-        win._load_name("Demo Ode")
-        second = (win.bpm_spin.value(), win.delay_spin.value(), win._mode)
+        win._load_song_data(storage.SongData(sheet="c d e", delay_ms=250, bpm=120, beat_div=4,
+                                             mode="bpm", category="Test"), "Other")
+        second = (win.bpm_spin.value(), win.delay_spin.value(), win._mode,
+                  int(win.div_combo.currentText()))
         self.assertNotEqual(first, second)
         win.tabs.setCurrentIndex(0)
-        self.assertEqual((win.bpm_spin.value(), win.delay_spin.value(), win._mode), first)
+        self.assertEqual((win.bpm_spin.value(), win.delay_spin.value(), win._mode,
+                          int(win.div_combo.currentText())), first)
+        saved = win._song_from_ui("Test")
+        self.assertEqual((saved.bpm, saved.beat_div, saved.mode), (90.0, 8, "bpm"))
+        self.assertEqual(saved.resolved_delay(), 333)     # not the other track's 4-division 667 ms
         self.assertFalse(win._is_dirty())
+
+    def test_switching_tracks_clears_a_tap_attempt(self) -> None:
+        from unittest import mock
+        win = self.make()
+        with mock.patch("ui.time.monotonic", side_effect=[1.0, 1.5]):
+            win.tap_target_bpm()
+            win.tap_target_bpm()
+        self.assertEqual(len(win._taps), 2)
+        win.tabs.setCurrentIndex(1)
+        self.assertEqual(win._taps, [])
+        with mock.patch("ui.time.monotonic", return_value=2.0):
+            win.tap_target_bpm()
+        self.assertIn("Tap again", win.diag.text())
 
     def test_swing_follows_its_track_and_counts_as_unsaved(self) -> None:
         win = self.make()

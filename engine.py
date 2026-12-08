@@ -485,10 +485,10 @@ class Plan:
     first_step: int                    # index of steps[0] in the whole sheet
     step_delay_ms: tuple[int, ...] = ()    # per-step base delay (tempo changes and/or swing)
     delay_suffix_ms: tuple[int, ...] = ()  # delay_suffix_ms[i] = sum(step_delay_ms[i:]); len n + 1
-    #: BPM mode: suffix sums of the time steps ``i..end`` need above their delay (len n + 1).
-    exact_extra_suffix_s: tuple[float, ...] = ()
-    _delay_cache_key: tuple[float, bool] | None = field(default=None, repr=False)
-    _delay_cache_s: tuple[float, ...] = field(default=(), repr=False)
+    _delay_cache_key: tuple[float, bool] | None = field(default=None, repr=False, compare=False)
+    _delay_cache_s: tuple[float, ...] = field(default=(), repr=False, compare=False)
+    _exact_cache_key: tuple[float, bool] | None = field(default=None, repr=False, compare=False)
+    _exact_cache_s: tuple[float, ...] = field(default=(), repr=False, compare=False)
 
     def delay_at(self, i: int, st: PlaySettings, speed: float | None = None) -> float:
         """Delay after step ``i``: the global delay, or that step's own base delay."""
@@ -523,20 +523,32 @@ class Plan:
         """Step ``i`` on the exact tempo grid: its delay, with the key work inside it."""
         return step_period_s(self.delay_at(i, st, speed), self.body_s[i], exact=True)
 
-    def _exact_extra_s(self, i: int) -> float:
-        """Steps ``i..end`` that last longer than their delay (a chord faster than typing it)."""
-        return self.exact_extra_suffix_s[i] if self.exact_extra_suffix_s else 0.0
+    def _exact_total_s(self, i: int, st: PlaySettings, speed: float | None) -> float:
+        """Exact-grid length of steps ``i..end`` with the speed-adjusted delay and key work."""
+        if not self.steps:
+            return 0.0
+        speed_now = st.speed if speed is None else speed
+        key = (speed_now, st.sustain)
+        if self._exact_cache_key != key or len(self._exact_cache_s) != len(self.steps) + 1:
+            sums = [0.0] * (len(self.steps) + 1)
+            total = 0.0
+            for j in range(len(self.steps) - 1, -1, -1):
+                total += step_period_s(self.delay_at(j, st, speed_now), self.body_s[j], exact=True)
+                sums[j] = total
+            self._exact_cache_key = key
+            self._exact_cache_s = tuple(sums)
+        return self._exact_cache_s[i]
 
     def duration_s(self, st: PlaySettings, speed: float | None = None) -> float:
         """Estimated length: rests, chord/strum time, speed and delay included."""
         if st.tempo_exact and self.steps:
-            return self._delay_total_s(0, st, speed) + self._exact_extra_s(0)
+            return self._exact_total_s(0, st, speed)
         return self.suffix_body_s[0] + self._delay_total_s(0, st, speed)
 
     def remaining_s(self, i: int, st: PlaySettings, speed: float | None = None) -> float:
         """Estimated time left when step ``i`` starts."""
         if st.tempo_exact and self.steps:
-            return self._delay_total_s(i, st, speed) + self._exact_extra_s(i)
+            return self._exact_total_s(i, st, speed)
         return self.suffix_body_s[i] + self._delay_total_s(i, st, speed)
 
 
@@ -589,12 +601,6 @@ def build_plan(parsed: ParsedSheet, st: PlaySettings, title: str = "") -> Plan:
         for i in range(len(per_step) - 1, -1, -1):
             tail[i] = tail[i + 1] + per_step[i]
         plan.step_delay_ms, plan.delay_suffix_ms = tuple(per_step), tuple(tail)
-        if st.tempo_exact:                     # steps that outlast their delay (chords too fast)
-            extra = [max(0.0, b + MIN_DELAY_S - d / 1000) for b, d in zip(body, per_step)]
-            extra_tail = [0.0] * (len(extra) + 1)
-            for i in range(len(extra) - 1, -1, -1):
-                extra_tail[i] = extra_tail[i + 1] + extra[i]
-            plan.exact_extra_suffix_s = tuple(extra_tail)
     return plan
 
 

@@ -145,8 +145,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._tab_names: dict[int, str] = {}        # each tab's title field
         self._tab_swing: dict[int, int] = {}        # each tab's swing percent
         self._tab_saved_swing: dict[int, int] = {}  # swing that is already saved per tab
-        self._tab_tempo: dict[int, tuple[float, int, str]] = {}       # BPM/delay/mode per tab
-        self._tab_saved_tempo: dict[int, tuple[float, int, str]] = {}  # saved BPM/delay/mode per tab
+        self._tab_tempo: dict[int, tuple[float, int, str, int]] = {}       # BPM/delay/mode/div per tab
+        self._tab_saved_tempo: dict[int, tuple[float, int, str, int]] = {}  # saved timing per tab
         self._mark_texts: dict[int, OrderedDict[str, list]] = {}  # recent text states, for undo/redo
         self._match_target: float | None = None  # length typed into Match length, until tempo changes
         self._loaded_category = "General"
@@ -411,8 +411,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._sync_tempo(source)
 
-    def _tempo_state(self) -> tuple[float, int, str]:
-        return (self.bpm_spin.value(), self.delay_spin.value(), self._mode)
+    def _tempo_state(self) -> tuple[float, int, str, int]:
+        return (self.bpm_spin.value(), self.delay_spin.value(), self._mode,
+                int(self.div_combo.currentText()))
 
     def _sync_tempo(self, source: str) -> None:
         """Keep delay (ms), BPM and division consistent (BPM is the truth in BPM mode)."""
@@ -427,13 +428,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._push_hud_context()
         self._sync_tempo_here()          # the base BPM is what a spot before the first mark uses
 
-    def _restore_tempo(self, state: tuple[float, int, str]) -> None:
-        """Put a tab's own BPM/delay/mode back without normalising the saved values."""
-        bpm, delay, mode = state
+    def _restore_tempo(self, state: tuple[float, int, str, int]) -> None:
+        """Put a tab's own BPM/delay/mode/division back without normalising the saved values."""
+        bpm, delay, mode, div = state
         self._mode = mode
         self.mode_seg.set_current_silent(1 if mode == "bpm" else 0)
         self.delay_spin.setEnabled(mode == "ms")
         self.bpm_spin.setEnabled(True)
+        self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(div)))
         if hasattr(self, "swing_spin"):
             self.swing_spin.setEnabled(mode == "ms")
         self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(bpm))
@@ -679,6 +681,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 self._tab_swing[old] = self.swing_spin.value()
             if hasattr(self, "bpm_spin"):
                 self._tab_tempo[old] = self._tempo_state()
+            self._taps.clear()                 # a tap attempt belongs to the track it was made on
             self.song_name.setText(self._tab_names.get(index, "New Track"))
         self._tab_index = index
         if hasattr(self, "_marks"):
@@ -752,6 +755,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _song_play_settings(self, song: storage.SongData, base: PlaySettings) -> PlaySettings:
         """Apply a song header's timing to a base snapshot (queue, setlist and probes)."""
+        div = song.beat_div if song.beat_div in (4, 8, 16) else int(self.div_combo.currentText())
         return replace(
             base,
             delay_ms=song.resolved_delay() or base.delay_ms,
@@ -763,8 +767,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             space_is_separator=(song.space_is_separator if song.space_is_separator is not None
                                 else base.space_is_separator),
             swing=feel.swing_percent(song.extras.get("swing", 0)) / 100.0,
-            tempo_changes=mark_mod.tempo_changes_for(mark_mod.from_extras(song.extras),
-                                                      int(self.div_combo.currentText())),
+            tempo_changes=mark_mod.tempo_changes_for(mark_mod.from_extras(song.extras), div),
         ).normalized()
 
     def _play_queue_now(self) -> None:
@@ -1341,6 +1344,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _new_song(self) -> bool:
         """Empty editor for a new song (asking before dropping unsaved text)."""
+        self._taps.clear()
         text = self.editor.toPlainText()
         if not is_placeholder(text):
             if self._is_dirty():
@@ -1376,6 +1380,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _load_song_data(self, song: storage.SongData, name: str = "") -> None:
         """Put a song that is not (yet) a library file into the editor."""
+        self._taps.clear()
         self._loaded_filename = ""
         self._loaded_category = song.category
         self.category_combo.setEditText(cat.normalize_category(song.category))
@@ -1841,6 +1846,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._load_name(name)
 
     def _load_name(self, name: str) -> None:
+        self._taps.clear()
         path = storage.song_path(self._folder, name)
         if not path.exists():
             return
