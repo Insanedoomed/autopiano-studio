@@ -2,7 +2,7 @@
 
 A Windows auto-piano player for games and virtual pianos: write or import a sheet, pick the game
 window, press **Play**. Python + PySide6, Win32 `SendInput` scan codes, global hotkeys, a HUD overlay,
-a preview synth, 27 themes, a library with setlists and version history, MIDI import and an editor.
+a preview synth, 33 themes, a library with setlists and version history, MIDI import and an editor.
 
 [![CI](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml)
@@ -18,6 +18,9 @@ a preview synth, 27 themes, a library with setlists and version history, MIDI im
 ▶ **[I Made an Auto Piano for Roblox (It Works)](https://www.youtube.com/watch?v=KmBkpFZTMXY)** -
 12 minutes, recorded on v1.3.5: install, the Play page, MIDI import, Preview with the metronome,
 themes and the HUD.
+
+> **V1.4 is in testing.** This checkout is the V1.4 build with the new themes and polish; the download
+> links below still point at the published V1.3.6 release until V1.4 ships.
 
 ## Download and install (no Python needed)
 
@@ -92,7 +95,7 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 | F6 | Panic stop (stops at once and releases every key) |
 | F7 | Show / hide the HUD overlay |
 | F8 | Suspend / resume all hotkeys (F8 itself stays active) |
-| F9 | Cycle theme (all 27 themes plus your own) |
+| F9 | Cycle theme (all 33 themes plus your own) |
 | F10 | HUD edit mode (drag to move, drag the corner to resize) |
 
 Every hotkey can be changed on the **Hotkeys** page (press *Change*, then the new F-key). Hotkeys are
@@ -189,12 +192,14 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
 
 ![The Library page, with demo songs grouped by category](docs/screenshot-library.png)
 
-* **Sidebar pages:** Play, Library, Studio (humanize + DSP rack), Appearance, Hotkeys.
+* **Sidebar pages:** Play, Library, Studio (humanize + DSP rack), Appearance, Hotkeys. Each page
+  states what it is for under its title, and the hotkey hints sit in one compact header strip.
 * **Layout modes** (Appearance > Layout): *Full Studio*, *Compact* (icon rail, the Tune button slides
   the Song/Tempo/Loop panel in) and a tiny always-on-top *Mini Player*.
 * **UI scale:** Auto, or 75 % - 200 %. Applies live.
-* **27 themes** (the original nine unchanged), a theme editor with live preview and JSON
-  import/export. Custom themes are saved as `Custom_Themes/<name>.json`.
+* **33 themes** (the original nine unchanged), a theme editor with live preview and JSON
+  import/export. Custom themes are saved as `Custom_Themes/<name>.json`. V1.4 adds Cobalt, Sakura
+  Night, Copper, Abyss, Porcelain and Cloud, each with its own HUD skin.
 * **HUD 2.0:** Full, Bar, Keys and Roll styles, S/M/L/XL presets, per-theme key colours and
   note-block styles.
 * **Library:** search, *All / Favorites / Recent / Variants*, grouping by category, sortable columns,

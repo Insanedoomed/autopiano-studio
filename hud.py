@@ -20,8 +20,8 @@ import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QWidget
 
 from engine import (KEYMAP, PAUSED, PLAYING, SHARP_AFTER_WHITE, STOPPED, WHITE_KEYS, PlaybackClock,
@@ -30,7 +30,7 @@ from hud_layout import (DEFAULT_VARIANT, MIN_SIZES, PRESET_SIZES, HudLayout, cla
                         compute_layout, fade_total_s, key_alpha, preset_for_size, preset_size,
                         valid_variant)
 from paintutil import qc
-from themes import THEMES, Palette, Theme, derive_palette, ensure_contrast, mix
+from themes import THEMES, Palette, Theme, derive_palette, ensure_contrast, mix, readable_on
 from tokens import FONT_MONO
 
 FRAME_MS = 16             # ~60 fps while playing
@@ -38,6 +38,9 @@ IDLE_FRAME_MS = 33        # ~30 fps while only key highlights fade
 DEFAULT_SIZE = QSize(*PRESET_SIZES["full"]["M"])
 MIN_SIZE = QSize(*MIN_SIZES["full"])
 GRIP = 20                 # resize grip size in edit mode
+COUNT_IN_DIAMETER = 104.0 # count-in badge diameter at scale 1
+COUNT_IN_FONT = 82.0      # digit size inside that badge
+COUNT_IN_MAX_HEIGHT = 0.84  # ... and the most of the HUD height it may use (slim Bar style)
 
 _WHITE_INDEX = {ch: i for i, ch in enumerate(WHITE_KEYS)}
 _SHARP_INDEX = {sharp: i for i, sharp in SHARP_AFTER_WHITE.items()}
@@ -395,6 +398,22 @@ class HudOverlay(QWidget):
             return QRectF(cx - bw / 2, kb.y(), bw, kb.height() * 0.62)
         return None
 
+    @staticmethod
+    def _key_label_size(k: float, key_w: float, black: bool) -> int:
+        """Pixel size of the letter printed on a key (cached and live labels share it)."""
+        base, ratio = (9.0, 0.42) if black else (11.0, 0.5)
+        return max(7 if black else 8, round(min(base * k, key_w * ratio)))
+
+    def _paint_key_label(self, p: QPainter, ch: str, r: QRectF, k: float, black: bool,
+                         color: str | QColor) -> None:
+        """One key letter at the bottom of its key; the one place that sets its font."""
+        p.setFont(self._font(self._key_label_size(k, r.width(), black)))
+        p.setPen(qc(color))
+        h = 12 * k if black else 13 * k
+        gap = 1 * k if black else 2 * k
+        p.drawText(QRectF(r.x(), r.bottom() - h - gap, r.width(), h),
+                   Qt.AlignmentFlag.AlignCenter, ch)
+
     def _alpha_for(self, ch: str, now: float) -> float:
         t = self._presses.get(ch)
         return 0.0 if t is None else key_alpha(now - t)
@@ -418,9 +437,23 @@ class HudOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         rect = QRectF(0.5, 0.5, w - 1, h - 1)
         rad = 4 + self._radius
-        p.setBrush(qc(sk.panel, sk.panel_alpha))
+        # A barely-there vertical wash gives the flat panel a little depth, and a
+        # gradient hairline along the top edge ties it to the active accent.
+        wash = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        lift = 0.06 if not self._pal.light else 0.45
+        wash.setColorAt(0.0, qc(mix(sk.panel, "#ffffff", lift), sk.panel_alpha))
+        wash.setColorAt(1.0, qc(sk.panel, sk.panel_alpha))
+        p.setBrush(QBrush(wash))
         p.setPen(QPen(qc(sk.border, 0.9), 1))
         p.drawRoundedRect(rect, rad, rad)
+        hair = QLinearGradient(rect.left(), 0, rect.right(), 0)
+        hair.setColorAt(0.0, qc(self._pal.accent, 0.0))
+        hair.setColorAt(0.18, qc(self._pal.accent, 0.60))
+        hair.setColorAt(0.82, qc(self._pal.accent2, 0.60))
+        hair.setColorAt(1.0, qc(self._pal.accent2, 0.0))
+        p.setPen(QPen(QBrush(hair), max(1.0, 1.2 * lay.k)))
+        p.drawLine(QPointF(rect.left() + rad, rect.top() + 1.3),
+                   QPointF(rect.right() - rad, rect.top() + 1.3))
         black = self._layer_pixmap(w, h)
         if lay.keys is not None:
             kb = self._rect(lay.keys)
@@ -440,11 +473,8 @@ class HudOverlay(QWidget):
                 r = self._key_rect(ch, kb)
                 p.drawRect(r)
             if kw >= 12:
-                p.setFont(self._font(max(8, min(11 * k, kw * 0.5))))
-                p.setPen(qc(sk.white_label))
-                for i, ch in enumerate(WHITE_KEYS):
-                    p.drawText(QRectF(kb.x() + i * kw, kb.bottom() - 15 * k, kw, 13 * k),
-                               Qt.AlignmentFlag.AlignCenter, ch)
+                for ch in WHITE_KEYS:
+                    self._paint_key_label(p, ch, self._key_rect(ch, kb), k, False, sk.white_label)
             bp = QPainter(black)
             bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             bp.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
@@ -452,13 +482,14 @@ class HudOverlay(QWidget):
             bp.setBrush(qc(sk.black))
             for sharp in _SHARP_INDEX:
                 bp.drawRoundedRect(self._key_rect(sharp, kb), 2, 2)
+            bp.setPen(QPen(qc(mix(sk.black, "#ffffff", 0.16), 0.9), 1))   # soft top bevel
+            for sharp in _SHARP_INDEX:
+                r = self._key_rect(sharp, kb)
+                bp.drawLine(QPointF(r.left() + 2, r.top() + 2.2), QPointF(r.right() - 2, r.top() + 2.2))
             if kw >= 12:
-                bp.setFont(self._font(max(7, min(9 * k, kw * 0.42))))
-                bp.setPen(qc(sk.black_label))
                 for sharp in _SHARP_INDEX:
-                    r = self._key_rect(sharp, kb)
-                    bp.drawText(QRectF(r.x(), r.bottom() - 13 * k, r.width(), 12 * k),
-                                Qt.AlignmentFlag.AlignCenter, sharp)
+                    self._paint_key_label(bp, sharp, self._key_rect(sharp, kb), k, True,
+                                          sk.black_label)
             bp.end()
             aux = self._rect(lay.aux)
             p.setPen(QPen(qc(sk.edge), 1))
@@ -504,25 +535,35 @@ class HudOverlay(QWidget):
         text = {PLAYING: "PLAYING", PAUSED: "PAUSED"}.get(state, "STOPPED")
         font = self._font(11 * k, True)
         p.setFont(font)
-        chip_w = QFontMetrics(font).horizontalAdvance(text) + 22 * k
+        chip_w = QFontMetrics(font).horizontalAdvance(text) + 34 * k
         chip = QRectF(right - chip_w, y, chip_w, h)
         half = chip.height() / 2
+        dot = max(2.0, 2.3 * k)
+        dot_c = QPointF(chip.left() + 12 * k, chip.center().y())
         if state == PLAYING:
             p.setBrush(qc(th.accent))
             p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(chip, half, half)
+            p.setBrush(qc(th.on_accent))
+            p.drawEllipse(dot_c, dot, dot)
             p.setPen(qc(th.on_accent))
         elif state == PAUSED:
             p.setBrush(qc(mix(th.bg, th.accent, 0.25)))
             p.setPen(QPen(qc(th.accent), 1.2))
             p.drawRoundedRect(chip, half, half)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qc(th.accent))
+            p.drawEllipse(dot_c, dot, dot)
             p.setPen(qc(th.accent))
         else:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(qc(mix(th.bg, th.text2, 0.5)), 1))
             p.drawRoundedRect(chip, half, half)
+            p.setPen(QPen(qc(mix(th.bg, th.text2, 0.65)), 1.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(dot_c, dot - 0.4, dot - 0.4)
             p.setPen(qc(mix(th.bg, th.text2, 0.7)))
-        p.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
+        p.drawText(chip.adjusted(9 * k, 0, 0, 0), Qt.AlignmentFlag.AlignCenter, text)
         return chip.left()
 
     def _clock_values(self) -> tuple[int, float, str, str, float, float]:
@@ -592,12 +633,13 @@ class HudOverlay(QWidget):
     def _paint_progress(self, p: QPainter, rect: QRectF) -> None:
         th = self._pal
         half = rect.height() / 2
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(qc(mix(th.bg, th.text, 0.18)))
+        p.setPen(QPen(qc(mix(th.bg, th.text, 0.16), 0.8), 1))
+        p.setBrush(qc(mix(th.bg, th.text, 0.10)))
         p.drawRoundedRect(rect, half, half)
         frac = self._clock.progress()
         if frac > 0:
             fill = QRectF(rect.x(), rect.y(), max(rect.height(), rect.width() * frac), rect.height())
+            p.setPen(Qt.PenStyle.NoPen)
             if th.gradient:
                 grad = QLinearGradient(rect.topLeft(), rect.topRight())
                 grad.setColorAt(0, qc(th.accent))
@@ -606,6 +648,11 @@ class HudOverlay(QWidget):
             else:
                 p.setBrush(qc(th.accent))
             p.drawRoundedRect(fill, half, half)
+            head_d = max(rect.height() * 2.1, 6.0)          # the playhead: a round cap on the fill
+            cx = min(max(fill.right(), rect.left() + head_d / 2), rect.right() - head_d / 2)
+            head = QRectF(cx - head_d / 2, rect.center().y() - head_d / 2, head_d, head_d)
+            p.setBrush(qc(mix(th.accent2, "#ffffff", 0.30) if th.gradient else th.text))
+            p.drawEllipse(head)
 
     # ---- note lane ----------------------------------------------------------
 
@@ -662,6 +709,11 @@ class HudOverlay(QWidget):
         p.setClipRect(lane)
         slot_h = lane.height() / (rows + 0.5)
         frac = self._clock.fraction() if self._clock.state != STOPPED else 0.0
+        band = qc(th.text, 0.018)                           # alternating rows, barely visible
+        for j in range(rows + 2):
+            y = lane.bottom() - (j - frac) * slot_h
+            if j % 2 == 0:
+                p.fillRect(QRectF(lane.left(), y - slot_h, lane.width(), slot_h), band)
         p.setPen(QPen(qc(mix(th.bg, th.text, 0.12), 0.8), 1))
         for j in range(rows + 2):                       # faint beat grid, scrolls with the music
             y = lane.bottom() - (j - frac) * slot_h
@@ -727,6 +779,18 @@ class HudOverlay(QWidget):
             if a > 0:
                 p.setBrush(qc(sk.hot_black, a))
                 p.drawRoundedRect(self._key_rect(sharp, kb).adjusted(1, 1, -1, -1), 2, 2)
+        # The key's own label sits in the cached layers, so a held key's colour
+        # would cover it. Repaint the few lit labels in a readable ink instead.
+        kw = kb.width() / len(WHITE_KEYS)
+        if kw >= 12:
+            for ch in WHITE_KEYS:
+                if self._alpha_for(ch, now) > 0.25:
+                    self._paint_key_label(p, ch, self._key_rect(ch, kb), k, False,
+                                          readable_on(sk.hot_white))
+            for sharp in _SHARP_INDEX:
+                if self._alpha_for(sharp, now) > 0.25:
+                    self._paint_key_label(p, sharp, self._key_rect(sharp, kb), k, True,
+                                          readable_on(sk.hot_black))
         # aux column: the most recent non-piano key (-, |, _ ...), fading like the others
         recent = [(t, c) for c, t in self._presses.items()
                   if c in KEYMAP and c not in _WHITE_INDEX and c not in _SHARP_INDEX]
@@ -744,21 +808,26 @@ class HudOverlay(QWidget):
             p.setPen(qc(mix(self._pal.bg, self._pal.text2, 0.5)))
             p.drawText(aux, Qt.AlignmentFlag.AlignCenter, "other")
 
+    @staticmethod
+    def count_in_metrics(width: int, height: int) -> tuple[float, int]:
+        """Badge diameter and digit size that fit inside a ``width`` x ``height`` overlay."""
+        k = max(0.75, min(3.0, width / 900))
+        d = min(COUNT_IN_DIAMETER * k, height * COUNT_IN_MAX_HEIGHT, width * 0.9)
+        return d, max(14, round(d * COUNT_IN_FONT / COUNT_IN_DIAMETER))
+
     def _paint_count_in(self, p: QPainter) -> None:
         """The 3-2-1 count-in, drawn over everything (so it is visible in the game)."""
-        lay = self._layout()
-        if lay.keys is not None:
-            area = self._rect(lay.keys)
-        else:
-            area = QRectF(0, self.height() * 0.2, self.width(), self.height() * 0.3)
-        k = max(0.75, min(3.0, area.width() / 900))
-        p.setFont(self._font(int(96 * k), True))
-        r = QRectF(area.center().x() - 48 * k, area.center().y() - 60 * k, 96 * k, 96 * k)
-        p.setPen(QPen(qc("#000000", 0.55), max(2, int(5 * k))))
-        p.drawText(r.adjusted(2 * k, 2 * k, 2 * k, 2 * k), Qt.AlignmentFlag.AlignCenter,
-                   str(self._count_in))
+        # Centred on the whole overlay rather than on the keyboard: in Full the
+        # number then sits over the note lane instead of hiding a chunk of keys.
+        area = QRectF(0, 0, self.width(), self.height())
+        d, font_px = self.count_in_metrics(self.width(), self.height())
+        p.setFont(self._font(font_px, True))
+        disc = QRectF(area.center().x() - d / 2, area.center().y() - d / 2, d, d)
+        p.setBrush(qc(self._pal.bg, 0.62))                  # a badge, so the number reads on any game
+        p.setPen(QPen(qc(self._pal.accent, 0.65), max(2.0, d / 40.0)))
+        p.drawEllipse(disc)
         p.setPen(qc(self._pal.accent))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, str(self._count_in))
+        p.drawText(disc, Qt.AlignmentFlag.AlignCenter, str(self._count_in))
 
     def _paint_edit(self, p: QPainter, lay: HudLayout) -> None:
         th = self._pal
@@ -772,7 +841,7 @@ class HudOverlay(QWidget):
             p.setFont(self._font(11, True))
             p.setPen(qc(th.accent))
             p.drawText(QRectF(0, panel.height() * 0.40, panel.width(), 20), Qt.AlignmentFlag.AlignCenter,
-                       "EDIT POSITION - drag to move, drag the corner to resize")
+                       f"EDIT POSITION  {w} x {h} px  -  drag to move, drag the corner to resize")
         grip = QPainterPath()
         grip.moveTo(w - 2, h - GRIP)
         grip.lineTo(w - 2, h - 2)

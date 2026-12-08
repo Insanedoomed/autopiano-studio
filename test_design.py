@@ -22,9 +22,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QPixmap, QWheelEvent
+from PySide6.QtGui import QFontDatabase, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 import engine as eng
 import hud_layout as HL
@@ -32,10 +32,10 @@ import layout_modes as LM
 import storage
 import themes as T
 import tokens as K
-from containers import Card, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
+from containers import Card, FlowLayout, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
-from pages import SCALE_CHOICES, scale_choice_index, scale_choice_value
+from pages import SCALE_CHOICES, _TransportRow, scale_choice_index, scale_choice_value
 from prefs import Prefs, as_bool, parse_pair, parse_scale
 from style import manager
 from widgets import AccentSlider, Button, Combo, DSpin, Segmented, SettingRow, Spin, Toggle
@@ -139,6 +139,12 @@ class ThemeTests(unittest.TestCase):
         self.assertGreaterEqual(sum(t.hc for t in T.THEMES), 1)
         self.assertGreaterEqual(sum(t.has_gradient for t in T.THEMES), 5)
         self.assertGreaterEqual(sum(t.glow > 0 for t in T.THEMES), 5)
+
+    def test_secondary_text_is_readable_on_every_page(self) -> None:
+        for t in T.THEMES:
+            p = T.derive_palette(t)
+            self.assertGreaterEqual(T.contrast_ratio(p.text2, p.bg), 4.5, t.name)
+            self.assertGreaterEqual(T.contrast_ratio(p.text2, p.raised), 4.5, t.name)
 
     def test_all_colours_are_valid_hex(self) -> None:
         for t in T.THEMES:
@@ -363,6 +369,40 @@ class HudLayoutTests(unittest.TestCase):
         self.assertEqual(HL.preset_size("bar", "nope"), HL.PRESET_SIZES["bar"]["M"])
         self.assertEqual(HL.valid_variant("nope"), "full")
         self.assertEqual(HL.valid_variant("roll"), "roll")
+
+    def test_count_in_badge_fits_the_minimum_sizes(self) -> None:
+        for variant, (w, h) in HL.MIN_SIZES.items():
+            d, font = HudOverlay.count_in_metrics(w, h)
+            self.assertLessEqual(d, w, variant)
+            self.assertLessEqual(d, h, variant)
+            self.assertLessEqual(font, d, variant)
+
+    def test_flow_layout_uses_the_design_spacing(self) -> None:
+        host = QWidget()
+        flow = FlowLayout(host)
+        flow.setSpacing(8)
+        self.assertEqual(flow.spacing(), 8)
+        a, b = QWidget(), QWidget()
+        for widget in (a, b):
+            widget.setFixedSize(100, 30)
+            flow.addWidget(widget)
+        host.resize(400, 60)
+        host.show()
+        QApplication.processEvents()
+        self.assertEqual(b.geometry().x() - (a.geometry().x() + a.geometry().width()), 8)
+        host.close()
+
+    def test_transport_row_stacks_below_its_breakpoint(self) -> None:
+        left, right = [QLabel("A"), QLabel("B")], [QLabel("C")]
+        row = _TransportRow(left, right)
+        row.show()
+        row.resize(300, 100)
+        QApplication.processEvents()
+        self.assertTrue(row.is_stacked())
+        row.resize(700, 100)
+        QApplication.processEvents()
+        self.assertFalse(row.is_stacked())
+        row.close()
 
     def test_key_fade_curve(self) -> None:
         self.assertEqual(HL.key_alpha(-1), 0.0)
@@ -1321,7 +1361,40 @@ class WindowShellTests(WindowTestCase):
             self.pump()
             self.assertEqual(win.stack.currentIndex(), i)
             self.assertEqual(win.page_title.text(), title)
+            self.assertEqual(win.page_hint.text(), self.U.PAGE_HINTS[i])
+            self.assertTrue(win.page_hint.text())
             self.assertFalse(win.grab().isNull())
+
+    def test_play_main_column_has_no_sideways_scroll(self) -> None:
+        if not QFontDatabase.families():
+            self.skipTest("the offscreen platform has no fonts; text widths are not real")
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        self.pump(5)
+        try:
+            for scale, size in ((0.75, (1040, 680)), (1.0, (1040, 800)), (1.0, (1240, 800)),
+                                (1.25, (1550, 1000))):
+                manager.configure(scale=scale)
+                win.resize(*size)
+                self.pump(5)
+                self.assertEqual(win.main_scroll.horizontalScrollBar().maximum(), 0,
+                                 (scale, size))
+        finally:
+            manager.configure(scale=1.0)
+
+    def test_header_strip_stays_inside_the_window(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.pump(5)
+        for width in (1040, 1240, 1600):
+            win.resize(width, 800)
+            self.pump(5)
+            left = win.chip_box.mapTo(win, QPoint(0, 0)).x()
+            right = win.chip_box.mapTo(win, QPoint(win.chip_box.width(), 0)).x()
+            self.assertTrue(win.chip_box.isVisible(), width)
+            self.assertGreaterEqual(left, 0, width)
+            self.assertLessEqual(right, win.width(), width)
 
     def test_play_side_panel_does_not_crop_its_cards(self) -> None:
         # Long values used to widen the drawer cards past its viewport, so the

@@ -271,8 +271,28 @@ _NEW: tuple[Theme, ...] = (
                       key_hot="#0033cc", note_style="outline", panel_alpha=0.97)),
 )
 
+_V14: tuple[Theme, ...] = (
+    # ---- V1.4: deeper, more saturated skins with their own HUD palettes ------
+    Theme("Cobalt", "#070d1a", "#0f1a2e", "#e8f1ff", "#a9c1e0", "#3b82f6", "#06b6d4", 0.30,
+          hud=HudSkin(key_white="#eaf3ff", key_black="#08111f", note_style="glow",
+                      panel_alpha=0.90)),
+    Theme("Sakura Night", "#140b16", "#221026", "#ffe9f5", "#d9aec5", "#f472b6", "#a78bfa", 0.25,
+          hud=HudSkin(key_white="#fdeef7", key_black="#1b0d1e", note_style="pill")),
+    Theme("Copper", "#140e0a", "#221811", "#ffeadb", "#d0b09a", "#e08a3c", "#f2c14e", 0.20,
+          hud=HudSkin(key_white="#faf0e6", key_black="#1c120c", note_style="block")),
+    Theme("Abyss", "#04100f", "#0a201d", "#d8fff6", "#8dc0b3", "#14b8a6", "#38bdf8", 0.35,
+          hud=HudSkin(key_white="#eafffb", key_black="#041715", note_style="glow")),
+    Theme("Porcelain", "#f7f4ee", "#ffffff", "#1f1b16", "#54504a", "#b45309", "#c2410c",
+          light=True,
+          hud=HudSkin(key_white="#fffdf8", key_black="#2a251f", key_label="#6d675f",
+                      note_style="pill", panel_alpha=0.94)),
+    Theme("Cloud", "#eef2f8", "#ffffff", "#0f172a", "#475467", "#4f46e5", "#0891b2", light=True,
+          hud=HudSkin(key_white="#ffffff", key_black="#111a2b", key_label="#61708a",
+                      note_style="outline")),
+)
+
 #: All built-in themes. Indexes 0-8 are the original nine, in their original order.
-THEMES: tuple[Theme, ...] = _ORIGINAL + _NEW
+THEMES: tuple[Theme, ...] = _ORIGINAL + _NEW + _V14
 ORIGINAL_COUNT = len(_ORIGINAL)
 
 

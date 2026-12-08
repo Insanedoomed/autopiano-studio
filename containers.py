@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt,
-                            QVariantAnimation, Signal)
-from PySide6.QtGui import QFontMetrics, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize,
+                            Qt, QVariantAnimation, Signal)
+from PySide6.QtGui import QBrush, QFontMetrics, QLinearGradient, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect, QLabel, QLayout,
                                QLayoutItem, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -160,9 +160,24 @@ class Card(QFrame, _StyledMixin):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setBrush(qc(pal.surface))
+        rad = m.r("card")
+        # A very soft top-to-bottom wash and a hairline highlight lift the card
+        # off the page without adding a border-heavy "boxed" look.
+        fill = QLinearGradient(r.topLeft(), r.bottomLeft())
+        lift = 0.05 if not pal.light else 0.35
+        fill.setColorAt(0.0, qc(mix(pal.surface, "#ffffff", lift)))
+        fill.setColorAt(1.0, qc(pal.surface))
+        p.setBrush(QBrush(fill))
         p.setPen(QPen(qc(pal.border), 1))
-        p.drawRoundedRect(r, m.r("card"), m.r("card"))
+        p.drawRoundedRect(r, rad, rad)
+        if rad > 2:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qc("#ffffff", 0.04 if not pal.light else 0.55))
+            p.drawRoundedRect(QRectF(r.left() + rad, r.top() + 1, r.width() - 2 * rad, 1), 0.5, 0.5)
+        if self.header is not None and not self._collapsed:
+            y = self.header.geometry().bottom() + m.sp(0.5)
+            p.setPen(QPen(qc(pal.border, 0.85), 1))
+            p.drawLine(QPointF(m.sp(2), y), QPointF(self.width() - m.sp(2), y))
         p.end()
 
 
@@ -397,7 +412,12 @@ class Sidebar(QWidget, _StyledMixin):
         pal, m = manager.palette, manager.metrics
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), qc(pal.sidebar))
+        # A faint accent tint at the top makes the rail feel lit from the brand
+        # mark instead of being one flat rectangle.
+        grad = QLinearGradient(0, 0, 0, self.height())
+        grad.setColorAt(0.0, qc(mix(pal.sidebar, pal.accent, 0.045)))
+        grad.setColorAt(0.40, qc(pal.sidebar))
+        p.fillRect(self.rect(), QBrush(grad))
         p.setPen(QPen(qc(pal.border), 1))
         p.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
         if self._pages:
@@ -811,6 +831,82 @@ class ThemeTile(QAbstractButton, _StyledMixin):
         if self._kbd_focus:
             draw_focus_ring(p, QRectF(self.rect()), rad + 1, pal.focus)
         p.end()
+
+
+class FlowLayout(QLayout):
+    """Left-to-right layout that wraps onto a new line instead of clipping.
+
+    Rows of buttons used to demand their full preferred width even when the
+    window was narrower, which produced a horizontal scrollbar (or a clipped
+    right edge at large font/UI scales). This layout gives the row a minimum
+    width of its widest item, so it stays usable at every supported size.
+    """
+
+    def __init__(self, parent: QWidget | None = None, spacing: int = -1) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._spacing = spacing
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def spacing(self) -> int:
+        """Gap between items (a sane 6 px when no spacing was set)."""
+        return self._spacing if self._spacing >= 0 else 6
+
+    def setSpacing(self, spacing: int) -> None:  # noqa: N802
+        """Keep ``manager.spaced``/UI-scale changes in the layout's own gap."""
+        self._spacing = spacing
+        self.invalidate()
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.sizeHint())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        left, top = rect.x() + m.left(), rect.y() + m.top()
+        width = max(0, rect.width() - m.left() - m.right())
+        x, y, line_h = left, top, 0
+        for item in self._items:
+            hint = item.sizeHint()
+            if x > left and x + hint.width() > left + width:
+                x = left
+                y += line_h + self.spacing()
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self.spacing()
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y() + m.bottom()
 
 
 class TileLayout(QLayout):

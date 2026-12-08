@@ -5,6 +5,7 @@
 
 # ---- build output ----
 build/
+build-*/
 dist/
 dist-*/
 *.exe

@@ -1,5 +1,29 @@
 # Changelog
 
+## V1.4 - in progress
+
+### A calmer, sharper studio, and six new themes
+
+* **Six new themes:** Cobalt (deep blue with a cyan edge), Sakura Night (plum and pink),
+  Copper (warm brown and gold), Abyss (deep teal), Porcelain (warm light) and Cloud (cool light).
+  Each carries its own HUD key colours and note style, so F9 changes the overlay too. That makes
+  **33 built-in themes**.
+* **Each page now says what it is for.** A quiet line under the page title ("Load a sheet, set the
+  timing, then press F4 to play.") replaces the guesswork, and the eight hotkey hints sit together
+  in one compact strip instead of floating loose in the header.
+* **Softer surfaces, clearer cards.** Cards and the sidebar pick up a barely-there top-to-bottom
+  wash and a hairline highlight; cards with a title get a thin divider under the header. Nothing
+  moved, so every existing layout still fits.
+* **The HUD looks like an instrument now.** The panel has a gentle top light and a thin accent
+  hairline, the progress bar ends in a round playhead, the state chip has a status dot, black keys
+  have a soft bevel, the note lane has faint row banding, and held keys keep their printed label
+  instead of losing it under the highlight. Edit mode also shows the panel's exact pixel size.
+* **The 3-2-1 count-in is a badge, not a floating digit.** It is centred over the overlay, drawn in
+  a translucent disc with an accent ring, and it shrinks to fit the slim Bar style instead of being
+  clipped.
+* The player path - parsing, timing, input, safety, saving and the song format - is unchanged from
+  V1.3.6. This build is V1.4 for testing; it is not released yet.
+
 ## V1.3.6 - 2026-12-06
 
 ### Notes ring out, and values only move on purpose

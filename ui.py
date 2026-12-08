@@ -21,8 +21,8 @@ import time
 
 from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QVBoxLayout, QWidget)
 
 import app_install
 import categories as cat
@@ -83,8 +83,15 @@ PROFILES = (("Profile Preset: Balanced", 15, 10),
 IDLE_SCRUBBER = "Timeline idle"
 PAGES = (("Play", "play"), ("Library", "library"), ("Studio", "sliders"),
          ("Appearance", "palette"), ("Hotkeys", "keyboard"))
+#: One quiet line under each page title, so a page says what it is for.
+PAGE_HINTS = ("Load a sheet, set the timing, then press Play.",
+              "Search, favourite and queue the songs in your library.",
+              "Shape the feel: humanize, pitch, chords and the preview synth.",
+              "Themes, layout, UI scale and the HUD overlay.",
+              "Global hotkeys, safe mode and what to do when a game owns a key.")
 HEADER_KEYS = (("F4", "Play"), ("F5", "Stop"), ("F3", "Pause"), ("F6", "Panic"), ("F7", "HUD"),
                ("F8", "Suspend"), ("F9", "Theme"), ("F10", "HUD edit"))
+assert len(PAGE_HINTS) == len(PAGES), "each page needs exactly one hint"
 
 
 class HotkeyController(Protocol):
@@ -194,6 +201,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
         content = QVBoxLayout()
         manager.spaced(content, (3, 2.5, 3, 2.5), 2)
+        top = QWidget()
+        top_lay = QVBoxLayout(top)
+        manager.spaced(top_lay, 0, 0.5)
         head = QHBoxLayout()
         manager.spaced(head, 0, 1.5)
         self.page_title = QLabel(PAGES[0][0])
@@ -203,9 +213,13 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.subtitle = QLabel("")
         self.subtitle.setObjectName("warn")
         head.addWidget(self.subtitle)
-        self.chip_box = QWidget()
+        # The hotkey hints now sit in one quiet "keyboard strip" instead of
+        # floating loose in the header.
+        self.chip_box = QFrame()
+        self.chip_box.setObjectName("hintbar")
+        self.chip_box.setFrameShape(QFrame.Shape.NoFrame)
         chips = QHBoxLayout(self.chip_box)
-        manager.spaced(chips, 0, 1)
+        manager.spaced(chips, (1, 0.5, 1, 0.5), 1)
         for cap, label in HEADER_KEYS:
             chips.addWidget(KeyCap(cap))
             hint = QLabel(label)
@@ -213,7 +227,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
             chips.addWidget(hint)
             chips.addSpacing(manager.metrics.sp(1))
         head.addWidget(self.chip_box)
-        content.addLayout(head)
+        top_lay.addLayout(head)
+        self.page_hint = QLabel(PAGE_HINTS[0])
+        self.page_hint.setObjectName("pagesub")
+        top_lay.addWidget(self.page_hint)
+        content.addWidget(top)
 
         self.stack = PageStack()
         self.stack.addWidget(pages.build_play_page(self))
@@ -2114,6 +2132,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if index == 1:
             self.library_panel.rebuild()
         self.page_title.setText(PAGES[index][0])
+        self.page_hint.setText(PAGE_HINTS[index])
 
     def show_page(self, index: int) -> None:
         """Switch the sidebar and the page stack to page ``index``."""

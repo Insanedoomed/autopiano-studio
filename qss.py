@@ -40,6 +40,9 @@ QLabel#dim, QLabel#subtitle, QLabel#footer {{ color: {p.dim}; font-size: {m.fs('
 QLabel#rowtitle {{ color: {p.text}; font-weight: 500; }}
 QFrame#sep {{ background: {p.border}; max-height: 1px; min-height: 1px; border: none; }}
 QLabel#hint {{ color: {p.dim}; font-size: {m.fs('caption')}px; }}
+QFrame#hintbar QLabel#hint {{ color: {p.text2}; }}
+QLabel#pagesub {{ color: {p.text2}; font-size: {m.fs('small')}px; }}
+QFrame#hintbar {{ background: {p.raised}; border: 1px solid {p.border}; border-radius: {rchip}px; }}
 QLabel#scrubber {{ color: {p.accent}; font-family: {mono}; font-size: {m.fs('title')}px;
     background: {p.raised}; border: 1px solid {p.border}; border-radius: {rc}px;
     padding: {pad_v}px {pad_h}px; }}

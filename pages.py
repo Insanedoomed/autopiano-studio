@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QComboBox, QFrame,
 
 import paths
 import version
-from containers import Card, Drawer, Ruler, TabHost, ThemeGrid
+from containers import Card, Drawer, FlowLayout, Ruler, TabHost, ThemeGrid
 from editor_tools import FindBar, SheetEditor, SyntaxLegend
 from library_ui import LibraryPanel, QueuePanel
 from hud_layout import SIZE_PRESETS, VARIANT_LABELS, VARIANTS
@@ -182,6 +182,56 @@ class _StackedColumns(QWidget):
         self._apply()
 
 
+class _TransportRow(QWidget):
+    """Play/Pause/Stop on the left, Repeat/Tune on the right, stacked when narrow.
+
+    Five large buttons need about 450 px, which is wider than the Play column at
+    the 1040 px minimum window; a plain row then forces a horizontal scrollbar.
+    Below the breakpoint the Repeat/Tune group moves to its own line, so every
+    control stays reachable.
+    """
+
+    def __init__(self, left: list[QWidget], right: list[QWidget], breakpoint: int = 520) -> None:
+        super().__init__()
+        self._left, self._right = tuple(left), tuple(right)
+        self._breakpoint = breakpoint
+        self._stacked: bool | None = None
+        self._grid = QGridLayout(self)
+        manager.spaced(self._grid, 0, 1)
+        self._arrange()
+
+    def _arrange(self) -> None:
+        stacked = self.width() < manager.metrics.px(self._breakpoint)
+        if stacked == self._stacked:
+            return
+        self._stacked = stacked
+        for w in self._left + self._right:
+            self._grid.removeWidget(w)
+        cols = max(len(self._left), len(self._right)) + 1
+        for c in range(cols + 1):
+            self._grid.setColumnStretch(c, 0)
+        if stacked:
+            for i, w in enumerate(self._left):
+                self._grid.addWidget(w, 0, i)
+            for i, w in enumerate(self._right):
+                self._grid.addWidget(w, 1, i)
+            self._grid.setColumnStretch(cols, 1)
+        else:
+            for i, w in enumerate(self._left):
+                self._grid.addWidget(w, 0, i)
+            self._grid.setColumnStretch(len(self._left), 1)
+            for i, w in enumerate(self._right):
+                self._grid.addWidget(w, 0, len(self._left) + 1 + i)
+        self._grid.invalidate()
+
+    def is_stacked(self) -> bool:
+        return bool(self._stacked)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._arrange()
+
+
 def _spin(lo: int, hi: int, value: int, suffix: str = "") -> Spin:
     spin = Spin()
     spin.setRange(lo, hi)
@@ -240,7 +290,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     sheet.add(win.find_bar)
     # Two independent rows: ten controls in one row were wider than the editor
     # at 1280 px and clipped their right edge.
-    tools_top = _hbox(1)
+    # Rows of buttons wrap instead of forcing a horizontal scrollbar: the
+    # preferred width of these rows changes with the font and the UI scale.
+    tools_top = FlowLayout()
+    manager.spaced(tools_top, 0, 1)
     win.find_btn = Button("Find", "search")
     win.find_btn.setToolTip("Find and replace (Ctrl+F)")
     win.quantize_btn = Button("Chord quantizer", "wand")
@@ -253,10 +306,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.open_song_btn.clicked.connect(win._open_dialog)
     for button in (win.find_btn, win.quantize_btn, win.format_btn, win.open_song_btn):
         tools_top.addWidget(button)
-    tools_top.addStretch(1)
     sheet.add(tools_top)
 
-    tools_transpose = _hbox(1)
+    tools_transpose = FlowLayout()
+    manager.spaced(tools_transpose, 0, 1)
     tools_transpose.addWidget(_label("Transpose", "hint"))
     win.transpose_btns = []
     for text, semis in (("-12", -12), ("-1", -1), ("+1", 1), ("+12", 12)):
@@ -265,9 +318,9 @@ def build_play_page(win: "MainWindow") -> QWidget:
         win.transpose_btns.append((tb, semis))
         tools_transpose.addWidget(tb)
     tools_transpose.addWidget(win.midi_btn)
-    tools_transpose.addStretch(1)
     sheet.add(tools_transpose)
-    play_from = _hbox(1)
+    play_from = FlowLayout()
+    manager.spaced(play_from, 0, 1)
     win.play_cursor_btn = Button("From cursor", "play")
     win.play_cursor_btn.setToolTip("Play from the text cursor to the end")
     win.play_sel_btn = Button("Selection", "play")
@@ -276,28 +329,23 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.loop_sel_btn.setToolTip("Select a stretch of the sheet and loop it until you press Stop")
     for b_ in (win.play_cursor_btn, win.play_sel_btn, win.loop_sel_btn):
         play_from.addWidget(b_)
-    play_from.addStretch(1)
     sheet.add(play_from)
     win.legend = SyntaxLegend()
     sheet.add(win.legend)
     main.addWidget(sheet, 1)
 
     transport = Card()
-    r1 = _hbox(1)
     win.play_btn = Button("Play", "play", variant="primary", hint="F4", size="lg")
     win.pause_btn = Button("Pause", "pause", hint="F3", size="lg")
     win.stop_btn = Button("Stop", "stop", hint="F5", size="lg")
     win.play_btn.clicked.connect(win.play)
     win.pause_btn.clicked.connect(win.toggle_pause)
     win.stop_btn.clicked.connect(win.stop)
-    for b in (win.play_btn, win.pause_btn, win.stop_btn):
-        r1.addWidget(b)
-    r1.addStretch(1)
     win.rpt_check = Toggle("Repeat")
-    r1.addWidget(win.rpt_check)
     win.tune_btn = Button("Tune", "tune", size="lg")
     win.tune_btn.setCheckable(True)
-    r1.addWidget(win.tune_btn)
+    r1 = _TransportRow([win.play_btn, win.pause_btn, win.stop_btn],
+                       [win.rpt_check, win.tune_btn])
     transport.add(r1)
 
     r2 = _hbox(2)
