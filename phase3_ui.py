@@ -94,25 +94,21 @@ def stats_card(win: "MainWindow") -> Card:
 
 
 def marks_card(win: "MainWindow") -> Card:
-    """Tempo changes and bookmarks, saved in the song header."""
-    card = Card("Tempo changes & bookmarks", icon="tag", collapsible=True, key="marks")
-    card.add(_label("Saved in the song's header: V1 ignores those lines and plays the file "
-                    "exactly as before.", "hint"))
+    """Bookmarks, saved in the song header; tempo changes live in the Tempo card."""
+    card = Card("Bookmarks", icon="tag", collapsible=True, key="marks")
+    card.add(_label("Named places in the sheet, saved in the song's header: V1 ignores that line "
+                    "and plays the file exactly as before. Tempo changes are in the Tempo card on "
+                    "Play.", "hint"))
     win.marks_list = QListWidget()
     win.marks_list.setMinimumHeight(92)
     card.add(win.marks_list)
-    win.mark_tempo_btn = Button("Add tempo change", "tag")
-    win.mark_tempo_btn.setToolTip("Adds the Target BPM at the text cursor.")
     win.mark_book_btn = Button("Add bookmark", "plus")
-    win.mark_tempo_btn.clicked.connect(win.add_tempo_mark)
     win.mark_book_btn.clicked.connect(win.add_bookmark)
-    # Stacked: the two labels together are wider than the side drawer.
-    card.add(win.mark_tempo_btn)
     card.add(win.mark_book_btn)
     row2 = _hbox(1)
-    win.mark_remove_btn = Button("Remove mark", "trash", variant="danger")
-    win.mark_remove_btn.setToolTip("Remove the selected tempo change or bookmark")
-    win.mark_remove_btn.clicked.connect(win.remove_mark)
+    win.mark_remove_btn = Button("Remove bookmark", "trash", variant="danger")
+    win.mark_remove_btn.setToolTip("Remove the selected bookmark; tempo changes are not touched.")
+    win.mark_remove_btn.clicked.connect(win.remove_bookmark)
     row2.addWidget(win.mark_remove_btn)
     row2.addStretch(1)
     card.add(_wrap(row2))

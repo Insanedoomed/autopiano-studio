@@ -18,6 +18,7 @@ bookmark. Labels are percent-encoded. Garbage entries are skipped, never fatal.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from typing import Iterable
 from urllib.parse import quote, unquote
@@ -142,7 +143,10 @@ def shift_marks(marks: list[Mark], pos: int, removed: int, added: int) -> list[M
     out = []
     for m in marks:
         o = m.offset
-        if o > pos:
+        if added and not removed:
+            if o >= pos:                                # typing before the mark moves its note right
+                o += added
+        elif o > pos:
             o = o + added - removed if o >= pos + removed else pos
         out.append(replace(m, offset=max(0, o)))
     return normalize(out)
@@ -195,17 +199,27 @@ def tempo_changes_for(marks: Iterable[Mark], beat_div: int, start: int = 0,
     return tuple(result)
 
 
-def step_index_at(text: str, offset: int) -> int:
-    """Number of steps before ``offset`` (so the first step is 0)."""
-    cleaned, src_map = clean_with_map(text)
-    return sum(1 for s, _e in tokenize(cleaned) if src_map[s] < offset)
+def token_starts(text: str, space_is_separator: bool = False) -> list[int]:
+    """The character offset where each step's token starts (one pass, for many marks)."""
+    cleaned, src_map = clean_with_map(text, space_is_separator)
+    return [src_map[s] for s, _e in tokenize(cleaned)]
 
 
-def fraction_at(text: str, offset: int) -> float:
+def step_index_at(text: str, offset: int, space_is_separator: bool = False) -> int:
+    """Number of steps before ``offset`` (so the first step is 0).
+
+    ``space_is_separator`` must match the sheet's reading: a space is a rest step when off
+    (the default) and only a gap between notes when on, so the step numbers line up with
+    what the player actually counts.
+    """
+    return bisect_left(token_starts(text, space_is_separator), offset)
+
+
+def fraction_at(text: str, offset: int, space_is_separator: bool = False) -> float:
     """Where ``offset`` falls along the song (0..1), by steps."""
-    cleaned, _map = clean_with_map(text)
+    cleaned, _map = clean_with_map(text, space_is_separator)
     total = len(tokenize(cleaned))
-    return 0.0 if total == 0 else min(1.0, step_index_at(text, offset) / total)
+    return 0.0 if total == 0 else min(1.0, step_index_at(text, offset, space_is_separator) / total)
 
 
 def bookmarks(marks: Iterable[Mark]) -> list[Mark]:

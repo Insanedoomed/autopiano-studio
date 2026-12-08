@@ -11,6 +11,7 @@ switching with a crossfade, and remembered theme / layout / window size.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
@@ -135,6 +136,13 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._mode = "ms"                      # AHK TimingMode 1 = ms, 2 = bpm
         self._loaded_filename = ""             # exact file loaded (Update Current target)
         self._saved_flags: dict[str, bool] = {}  # sheet text -> the space reading its file uses
+        self._saved_marks = ""                      # encoded marks that belong to the saved/loaded state
+        self._tab_index = 0
+        self._tab_marks: dict[int, list] = {}       # each sheet's own tempo changes/bookmarks
+        self._tab_saved_marks: dict[int, str] = {}  # each tab's saved marks line
+        self._tab_loaded: dict[int, tuple[str, str]] = {}  # each tab's (file name, category)
+        self._tab_names: dict[int, str] = {}        # each tab's title field
+        self._mark_texts: dict[int, OrderedDict[str, list]] = {}  # recent text states, for undo/redo
         self._match_target: float | None = None  # length typed into Match length, until tempo changes
         self._loaded_category = "General"
         self._library = lib.LibraryIndex(self._folder)
@@ -399,6 +407,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.update_metronome()
         self._recalc_stats()
         self._push_hud_context()
+        self._sync_tempo_here()          # the base BPM is what a spot before the first mark uses
 
     def _toggle_mode(self) -> None:
         self._set_mode("bpm" if self._mode == "ms" else "ms")
@@ -478,6 +487,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not whole:
             return                                # a snippet in a saved song never changes its reading
         self._match_target = None
+        if getattr(self, "_marks", None):
+            self._marks = []                      # a new sheet has new notes: old offsets mean nothing
+            self._refresh_marks()
         text = self.editor.toPlainText()
         if self.space_check.isChecked():
             return
@@ -541,6 +553,28 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._marks = mark_mod.remap_for_text_change(self._marks, old, new)
             self._refresh_marks()
 
+    def _on_editor_contents(self, widget, pos: int, removed: int, added: int) -> None:
+        """Move marks with ordinary typing and deletions in the active sheet.
+
+        Whole-sheet replacements (load, format, transpose, replace all) set the editor's bulk
+        flag and remap the marks themselves, so this only sees typing, a snippet paste,
+        and undo/redo.
+        """
+        if widget is not self.editor:
+            return
+        if widget.is_bulk_replacing():
+            return
+        before = list(getattr(self, "_marks", ()))
+        new_text = widget.toPlainText()
+        recalled = self._recall_marks(new_text)
+        if recalled is not None:                     # undo/redo lands on a text we already knew
+            self._marks = list(recalled)
+        else:
+            self._marks = mark_mod.shift_marks(self._marks, pos, removed, added)
+        if self._marks != before:
+            self._refresh_marks()
+        self._remember_marks(new_text)
+
     def _recalc_stats(self) -> None:
         self.ruler.set_loop(float(self.loop_start.value()), float(self.loop_end.value()))
         text = self.editor.toPlainText()
@@ -577,12 +611,29 @@ class MainWindow(Phase3Mixin, QMainWindow):
         return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
 
     def _on_tab_change(self, index: int) -> None:
+        old = getattr(self, "_tab_index", index)
+        if old != index:
+            self._tab_marks[old] = list(getattr(self, "_marks", ()))
+            self._tab_saved_marks[old] = getattr(self, "_saved_marks", "")
+            self._tab_loaded[old] = (self._loaded_filename, self._loaded_category)
+            self._tab_names[old] = self.song_name.text()
+            self.song_name.setText(self._tab_names.get(index, "New Track"))
+        self._tab_index = index
+        if hasattr(self, "_marks"):
+            self._marks = list(self._tab_marks.get(index, ()))
+            self._saved_marks = self._tab_saved_marks.get(index, "")
+        self._loaded_filename, self._loaded_category = self._tab_loaded.get(
+            index, ("", cat.DEFAULT_CATEGORY))
+        if hasattr(self, "current_song"):
+            self.current_song.setText(Path(self._loaded_filename).stem
+                                      if self._loaded_filename else "No File Loaded")
         check = getattr(self, "space_check", None)      # not built yet during the first tab
         if check is not None:
             saved = self._saved_flags.get(self.editor.toPlainText().strip())
             if saved is not None and saved != check.isChecked():
                 self._silent(check, lambda: check.setChecked(saved))
                 self.editor.set_space_is_separator(saved)    # this sheet's own reading
+        self._refresh_marks()
         self._recalc_stats()
         self._refresh_find()
 
@@ -972,16 +1023,20 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._loaded_filename, self._loaded_category = path.name, category
         self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self._mark_saved()
         self._show_new_songs([name])
         self._set_diag(f"File cataloged into local repository: {path.name}")
 
     def _update_current(self) -> None:
-        target = self._loaded_filename or (f"{self.song_name.text()}.txt" if self.song_name.text() else "")
-        if target in ("", ".txt"):
-            QMessageBox.warning(self, "Update Warning",
-                                "No active database file has been loaded to update yet. "
-                                "Use 'Save New' first.")
-            return
+        target = self._loaded_filename
+        if not target:
+            name = self.song_name.text().strip()
+            if not name or name == "New Track":
+                QMessageBox.warning(self, "Update Warning",
+                                    "No active database file has been loaded to update yet. "
+                                    "Use 'Save New' first.")
+                return
+            target = f"{name}.txt"
         category = self._valid_category()
         if category is None:
             return
@@ -994,6 +1049,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._loaded_category = category
         self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self._mark_saved()
         self._refresh_tree(path.stem)
         self._set_diag(f"Context rewritten to {target}")
 
@@ -1043,6 +1099,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._loaded_filename, self._loaded_category = path.name, category
         self._saved_flags[self.editor.toPlainText().strip()] = self.space_check.isChecked()
+        self._mark_saved()
         self.song_name.setText(stem)
         self.current_song.setText(stem)
         self._show_new_songs([stem])
@@ -1124,12 +1181,78 @@ class MainWindow(Phase3Mixin, QMainWindow):
                        else "Copied the V1 text to the clipboard")
         return text
 
-    def _is_dirty(self) -> bool:
-        """True when the editor holds text that has not been saved or loaded."""
-        text = self.editor.toPlainText()
+    def _remember_tab_file(self) -> None:
+        self._tab_loaded[self._tab_index] = (self._loaded_filename, self._loaded_category)
+
+    def _mark_saved(self) -> None:
+        """Record the marks and file that belong to the current saved/loaded song and tab."""
+        self._saved_marks = mark_mod.encode(getattr(self, "_marks", ()))
+        self._tab_saved_marks[self._tab_index] = self._saved_marks
+        self._remember_tab_file()
+        self._remember_marks(self.editor.toPlainText())
+
+    def _remember_marks(self, text: str) -> None:
+        """Remember this text's marks so undo/redo can restore the exact same map."""
+        if not hasattr(self, "_tab_index"):
+            return
+        states = self._mark_texts.setdefault(self._tab_index, OrderedDict())
+        states[text] = list(getattr(self, "_marks", ()))
+        states.move_to_end(text)
+        while len(states) > 40:
+            states.popitem(last=False)
+
+    def _recall_marks(self, text: str) -> list | None:
+        states = self._mark_texts.get(getattr(self, "_tab_index", 0), {})
+        return states.get(text)
+
+    def _tab_is_dirty(self, index: int) -> bool:
+        """True when this tab's text, reading or marks differ from its saved state."""
+        ed = self.editors[index]
+        text = ed.toPlainText()
         if not text.strip() or is_placeholder(text):
             return False
-        return text.strip() not in self._saved_flags
+        saved_space = self._saved_flags.get(text.strip())
+        if saved_space is None:
+            return True
+        if saved_space != ed.space_is_separator:
+            return True
+        return (mark_mod.encode(self._tab_marks.get(index, ()))
+                != self._tab_saved_marks.get(index, ""))
+
+    def _is_dirty(self) -> bool:
+        """True when any track has text, a reading or marks that are not saved."""
+        return any(self._tab_is_dirty(i) for i in range(len(getattr(self, "editors", ()))))
+
+    def _confirm_discard(self, action: str = "continue") -> bool:
+        """Ask before throwing away unsaved work. Closing checks every track; other actions
+        check the active one so they never switch tabs behind the user."""
+        if not self._interactive:
+            return True
+        if action == "close":
+            dirty = [i for i in range(len(getattr(self, "editors", ()))) if self._tab_is_dirty(i)]
+        else:
+            current = self.tabs.currentIndex()
+            dirty = [current] if self._tab_is_dirty(current) else []
+        for index in dirty:
+            if self.tabs.currentIndex() != index:
+                self.tabs.setCurrentIndex(index)      # show the track that is about to be lost
+            box = QMessageBox(self)
+            box.setWindowTitle("Unsaved changes")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(f"Track {index + 1} has changes that are not saved.")
+            box.setInformativeText(f"Do you want to save them before you {action}?")
+            box.setStandardButtons(QMessageBox.StandardButton.Save
+                                   | QMessageBox.StandardButton.Discard
+                                   | QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(QMessageBox.StandardButton.Save)
+            choice = box.exec()
+            if choice == QMessageBox.StandardButton.Save:
+                self._save()
+                if self._tab_is_dirty(index):
+                    return False                  # a cancelled name dialog keeps the sheet
+            elif choice != QMessageBox.StandardButton.Discard:
+                return False
+        return True
 
     def _confirm_discard(self, action: str = "continue") -> bool:
         """Ask before throwing away unsaved text. Headless runs never stop to ask."""
@@ -1153,10 +1276,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
     def _new_song(self) -> bool:
         """Empty editor for a new song (asking before dropping unsaved text)."""
         text = self.editor.toPlainText()
-        if not is_placeholder(text) and \
-                QMessageBox.question(self, "New song", "Clear the editor and start a new song?") \
-                != QMessageBox.StandardButton.Yes:
-            return False
+        if not is_placeholder(text):
+            if self._is_dirty():
+                if not self._confirm_discard("start a new song"):
+                    return False
+            elif QMessageBox.question(self, "New song",
+                                      "Clear the editor and start a new song?") \
+                    != QMessageBox.StandardButton.Yes:
+                return False
         self._loaded_filename = ""
         self._loaded_category = cat.DEFAULT_CATEGORY
         self._match_target = None
@@ -1166,6 +1293,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.current_song.setText("No File Loaded")
         self.category_combo.setEditText(cat.DEFAULT_CATEGORY)
         self._marks = []
+        self._saved_marks = ""
+        self._tab_saved_marks[self._tab_index] = ""
+        self._tab_loaded[self._tab_index] = ("", cat.DEFAULT_CATEGORY)
         self._refresh_marks()
         self._set_mode("ms")
         self._recalc_stats()
@@ -1183,6 +1313,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.song_name.setText(label)
         self.current_song.setText(label)
         self._apply_song_settings(song)
+        self._mark_saved()
         self._recalc_stats()
         self._set_diag(f"Opened {label} - press Save to keep it in your library")
 
@@ -1437,6 +1568,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._set_diag(f"Could not read the demo ({path.name}): {exc}")
             return False
         self._loaded_filename = path.name if path.parent == self._folder else ""
+        self._tab_loaded[self._tab_index] = (self._loaded_filename, song.category)
         self.category_combo.setEditText(cat.normalize_category(song.category))
         self.editor.replace_text(song.sheet)
         self.song_name.setText(name)
@@ -1653,6 +1785,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._saved_flags[self.editor.toPlainText().strip()] = bool(song.space_is_separator)
         self.song_name.setText(name)
         self._apply_song_settings(song)
+        self._mark_saved()
         self.current_song.setText(name)
         self._recalc_stats()
         self._touch_recent(name)
@@ -1663,8 +1796,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         """Restore tempo (never lose it) and, for new-format files, the saved extras."""
         on = bool(song.space_is_separator)               # a file without the key was made with rests
         self._silent(self.space_check, lambda: self.space_check.setChecked(on))
-        for ed in self.editors:
-            ed.set_space_is_separator(on)
+        self.editor.set_space_is_separator(on)          # each tab keeps its own reading
         if song.beat_div in (4, 8, 16):
             self.div_combo.blockSignals(True)
             self.div_combo.setCurrentText(str(song.beat_div))
@@ -1710,6 +1842,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.queue_panel.rename_name(name, stem)
         if self._loaded_filename == src.name:
             self._loaded_filename = dst.name
+            self._remember_tab_file()
             if self.song_name.text() == name:
                 self.song_name.setText(stem)
             self.current_song.setText(stem)
@@ -1739,6 +1872,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 continue
             if self._loaded_filename == path.name:
                 self._loaded_filename = ""
+                self._remember_tab_file()
             self._lib_state.remove(name)
             self.queue_panel.remove_name(name)
         self._lib_state.save()
@@ -1858,6 +1992,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         loaded = self._loaded_filename[:-4] if self._loaded_filename else ""
         if loaded in names and not any(f.startswith(loaded + ":") for f in failed):
             self._loaded_category = category
+            self._remember_tab_file()
             self.category_combo.setEditText(category)
         self._refresh_tree(names)
         if failed:
@@ -1948,6 +2083,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.song_name.setText(name)
         self.current_song.setText(name)
         self._apply_song_settings(song)
+        self._mark_saved()
         self._recalc_stats()
         self._set_diag(f"Restored an earlier version of '{name}' into the editor. "
                        "Press Update current to keep it.")
@@ -1976,6 +2112,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.space_check.toggled.connect(self._on_space_toggled)
         for ed in self.editors:
             ed.textChanged.connect(self._on_editor_text)
+            ed.document().contentsChange.connect(
+                lambda pos, removed, added, widget=ed:
+                    self._on_editor_contents(widget, pos, removed, added))
             ed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             ed.customContextMenuRequested.connect(
                 lambda pos, widget=ed: self._editor_menu(widget, pos))
@@ -1987,6 +2126,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         menu.addAction("New song", self._new_song)
         menu.addAction("Open\u2026", self._open_dialog)
         menu.addAction("Import\u2026", self._import_menu)
+        menu.addSeparator()
+        menu.addAction("Add tempo change at cursor", self.add_tempo_mark)
         menu.addSeparator()
         menu.addAction("Save", self._save)
         menu.addAction("Save a copy\u2026", self._save_copy)

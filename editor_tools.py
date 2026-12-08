@@ -116,6 +116,8 @@ class SheetEditor(QPlainTextEdit):
         super().__init__()
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.setTabChangesFocus(False)
+        self._bulk = False                        # a whole-sheet replacement in progress
+        self._space_is_separator = False
         self.highlighter = SheetHighlighter(self.document())
         self.setPlainText(text)
         self._initial_text = text                     # the sample a fresh tab starts with
@@ -156,7 +158,13 @@ class SheetEditor(QPlainTextEdit):
     def set_dash_is_rest(self, on: bool) -> None:
         self.highlighter.set_dash_is_rest(on)
 
+    @property
+    def space_is_separator(self) -> bool:
+        """The reading this tab's sheet is highlighted with."""
+        return self._space_is_separator
+
     def set_space_is_separator(self, on: bool) -> None:
+        self._space_is_separator = bool(on)
         self.highlighter.set_space_is_separator(on)
 
     def _rehighlight(self) -> None:
@@ -170,15 +178,31 @@ class SheetEditor(QPlainTextEdit):
 
     # ---- editing ----------------------------------------------------------------
 
+    def is_bulk_replacing(self) -> bool:
+        """True while a whole-sheet replacement runs (the window remaps marks afterwards)."""
+        return self._bulk
+
+    def setPlainText(self, text: str) -> None:  # noqa: N802 - Qt's own name
+        """Set the whole sheet without treating it as typing in the mark-offset tracker."""
+        self._bulk = True
+        try:
+            super().setPlainText(text)
+        finally:
+            self._bulk = False
+
     def replace_text(self, text: str) -> None:
         """Replace everything as one undoable edit (so Ctrl+Z brings it back)."""
         if text == self.toPlainText():
             return
         cur = self.textCursor()
-        cur.beginEditBlock()
-        cur.select(QTextCursor.SelectionType.Document)
-        cur.insertText(text)
-        cur.endEditBlock()
+        self._bulk = True
+        try:
+            cur.beginEditBlock()
+            cur.select(QTextCursor.SelectionType.Document)
+            cur.insertText(text)
+            cur.endEditBlock()
+        finally:
+            self._bulk = False
         cur.setPosition(0)
         self.setTextCursor(cur)
 
@@ -216,9 +240,13 @@ class SheetEditor(QPlainTextEdit):
             self.replace_text(new)
         else:
             cur = self.textCursor()
-            cur.beginEditBlock()
-            cur.insertText(new)
-            cur.endEditBlock()
+            self._bulk = True
+            try:
+                cur.beginEditBlock()
+                cur.insertText(new)
+                cur.endEditBlock()
+            finally:
+                self._bulk = False
             cur.setPosition(a)
             cur.setPosition(a + len(new), QTextCursor.MoveMode.KeepAnchor)
             self.setTextCursor(cur)
@@ -275,7 +303,11 @@ class SheetEditor(QPlainTextEdit):
         if not same:
             return self.find_step(True)
         cur = self.textCursor()
-        cur.insertText(replacement)
+        self._bulk = True
+        try:
+            cur.insertText(replacement)
+        finally:
+            self._bulk = False
         self.set_find_term(self._find_term, self._find_case)
         return self.find_step(True)
 

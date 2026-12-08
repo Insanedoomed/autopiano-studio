@@ -135,6 +135,20 @@ class MarksExtrasTests(unittest.TestCase):
         self.assertEqual(MK.tempo_changes_for(marks, 8, start=8), ((0, 500),))
         self.assertEqual(MK.encode([]), "")
 
+    def test_step_index_follows_the_space_reading(self) -> None:
+        text = "c d e f"
+        self.assertEqual(MK.step_index_at(text, 4), 4)                  # rest spaces: 5th step
+        self.assertEqual(MK.step_index_at(text, 4, space_is_separator=True), 2)  # 3rd step
+
+    def test_build_plan_applies_tempo_changes_to_each_step(self) -> None:
+        st = eng.PlaySettings(delay_ms=500, tempo_changes=((0, 250), (6, 500)),
+                              humanize_on=False, strum_on=False, fatigue_on=False,
+                              space_is_separator=True)
+        plan = eng.build_plan(eng.parse_sheet("c d e f g a", False, True), st)
+        self.assertEqual(plan.step_delay_ms, (250, 250, 250, 500, 500, 500))
+        self.assertAlmostEqual(plan.delay_at(0, st), 0.25)
+        self.assertAlmostEqual(plan.delay_at(4, st), 0.5)
+
 
 # --------------------------------------------------------------------------
 # The main window: extras, tempo marks, count-in, preview and the guard
@@ -174,6 +188,186 @@ class WindowPhase3Tests(base.WindowTestCase):
         win.div_combo.setCurrentText("16")
         self.assertEqual(win._settings_from_ui().tempo_changes, ((0, 125), (4, 250)))
 
+    def test_tempo_change_at_cursor_can_be_added_edited_jumped_to_and_removed(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.pump(3)
+        win.editor.setPlainText("c d e f g a b c")
+        win.bpm_spin.setValue(120)
+        win.editor.set_cursor(0)
+        win._sync_tempo_here()
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        self.assertEqual([(m.kind, m.offset, m.bpm) for m in win._marks], [("tempo", 0, 90)])
+        self.assertEqual(win.bpm_spin.value(), 120)              # the base tempo did not move
+        self.assertEqual(win.tempo_marks_list.count(), 1)
+        self.assertIn("90 BPM", win.tempo_marks_list.item(0).text())
+        self.assertTrue(win.tempo_empty.isHidden())
+        self.assertFalse(win.tempo_marks_list.isHidden())
+        self.assertFalse(win.tempo_edit_box.isHidden())
+
+        win.editor.set_cursor(4)
+        win._sync_tempo_here()
+        self.assertEqual(win.tempo_here.value(), 90)             # the spot after the mark follows it
+
+        win.tempo_marks_list.setCurrentRow(0)
+        win.tempo_mark_bpm.setValue(60)
+        self.assertEqual([m.bpm for m in win._marks], [60])
+        self.assertIn("60 BPM", win.tempo_marks_list.item(0).text())
+
+        win.go_to_tempo_mark()
+        self.assertEqual(win.editor.textCursor().position(), 0)
+        win.remove_tempo_mark()
+        self.assertEqual(win._marks, [])
+        self.assertTrue(win.tempo_marks_list.isHidden())
+        self.assertFalse(win.tempo_empty.isHidden())
+        self.assertTrue(win.tempo_edit_box.isHidden())
+
+    def test_mark_edits_make_the_song_dirty(self) -> None:
+        win = self.make()
+        win._load_name("Demo Ode")
+        self.assertFalse(win._is_dirty())
+        win.editor.set_cursor(0)
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        self.assertTrue(win._is_dirty())                    # a mark can no longer be lost silently
+        win._mark_saved()                                   # pretend the song was just saved
+        self.assertFalse(win._is_dirty())
+        win.remove_tempo_mark()
+        self.assertTrue(win._is_dirty())
+
+    def test_tempo_list_steps_follow_the_space_reading(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win.space_check.setChecked(True)                    # a site copy: spaces only separate notes
+        win.editor.set_cursor(4)
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        self.assertIn("step 3", win.tempo_marks_list.item(0).text())
+        win.space_check.setChecked(False)                   # the same note is step 5 with rest spaces
+        self.assertIn("step 5", win.tempo_marks_list.item(0).text())
+
+    def test_typing_before_a_tempo_change_moves_it_with_its_note(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win._marks = [MK.tempo(4, 90)]                     # the mark sits on 'e'
+        win._refresh_marks()
+        cur = win.editor.textCursor()
+        cur.setPosition(0)
+        win.editor.setTextCursor(cur)
+        win.editor.insertPlainText("x")
+        self.assertEqual([m.offset for m in win._marks], [5])
+        self.assertEqual(win.editor.toPlainText()[5], "e")
+        cur = win.editor.textCursor()
+        cur.setPosition(4)                                 # typing exactly at the mark moves its note too
+        win.editor.setTextCursor(cur)
+        win.editor.insertPlainText("y")
+        self.assertEqual([m.offset for m in win._marks], [6])
+        self.assertEqual(win.editor.toPlainText()[6], "e")
+
+    def test_a_tempo_change_past_the_last_note_is_refused(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("c d e")
+        win.editor.set_cursor(5)                           # after the last note
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        self.assertEqual(win._marks, [])
+        self.assertIn("note", win.diag.text())
+
+    def test_undoing_a_format_restores_the_marks(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win.editor.setPlainText("c d e f g a b c d e f g a b")
+        win._marks = [MK.tempo(12, 240)]
+        win._refresh_marks()
+        with mock.patch("ui.QInputDialog.getInt", return_value=(4, True)):
+            win._format_steps()
+        self.assertEqual(win.editor.toPlainText()[win._marks[0].offset], "b")
+        win.editor.undo()
+        self.assertEqual([m.offset for m in win._marks], [12])
+        self.assertEqual(win.editor.toPlainText()[12], "b")
+
+    def test_each_track_keeps_its_own_tempo_changes(self) -> None:
+        win = self.make()
+        win.tabs.setCurrentIndex(0)
+        win.editor.setPlainText("c d e f")
+        win.editor.set_cursor(0)
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        win.tabs.setCurrentIndex(1)
+        self.assertEqual(win._marks, [])
+        self.assertEqual(win.tempo_marks_list.count(), 0)
+        win.editor.setPlainText("g a b c")
+        win.editor.set_cursor(0)
+        win.tempo_here.setValue(120)
+        win.add_tempo_mark()
+        self.assertEqual(len(win._marks), 1)
+        win.tabs.setCurrentIndex(0)
+        self.assertEqual([(m.offset, m.bpm) for m in win._marks], [(0, 90)])
+        self.assertEqual(win.tempo_marks_list.count(), 1)
+
+    def test_a_bookmark_change_does_not_restart_a_run(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win.editor.setPlainText("c d e f")
+        win._marks = [MK.bookmark(0, "Start")]
+        win._refresh_marks()
+        win.marks_list.setCurrentRow(0)
+        with mock.patch.object(win, "restart_from_marks") as restart:
+            win.remove_bookmark()
+        restart.assert_not_called()
+        self.assertEqual(win._marks, [])
+
+    def test_bpm_at_cursor_follows_the_active_track(self) -> None:
+        win = self.make()
+        win.tabs.setCurrentIndex(1)
+        win.editor.setPlainText("c d e f g a")
+        win._marks = [MK.tempo(0, 60), MK.tempo(8, 120)]
+        win._refresh_marks()
+        win.editor.set_cursor(8)
+        self.assertEqual(win.tempo_here.value(), 120)
+        win.editor.set_cursor(0)
+        self.assertEqual(win.tempo_here.value(), 60)
+
+    def test_saving_on_a_scratch_track_never_overwrites_another_track_file(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win._load_name("Demo Arpeggio")
+        path = win._folder / "Demo Arpeggio.txt"
+        original = storage.read_song(path).sheet
+        win.tabs.setCurrentIndex(1)
+        win.editor.setPlainText("x y z")
+        with mock.patch.object(self.U.QMessageBox, "warning") as warning:
+            win._update_current()
+        warning.assert_called_once()
+        self.assertEqual(storage.read_song(path).sheet, original)
+
+    def test_closing_asks_about_marks_in_another_track(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win._load_name("Demo Arpeggio")
+        win.tabs.setCurrentIndex(1)
+        win.editor.setPlainText("g a b")
+        win.editor.set_cursor(0)
+        win.tempo_here.setValue(90)
+        win.add_tempo_mark()
+        win.tabs.setCurrentIndex(0)
+        self.assertTrue(win._is_dirty())                   # Track 2's mark is still unsaved
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=self.U.QMessageBox.StandardButton.Cancel) as box:
+            self.assertFalse(win._confirm_discard("close"))
+        box.assert_called_once()
+        self.assertTrue(win._tab_is_dirty(1))               # cancel kept Track 2's tempo mark
+
+    def test_changing_the_space_reading_makes_the_song_dirty(self) -> None:
+        win = self.make()
+        win._load_name("Demo Ode")
+        self.assertFalse(win._is_dirty())
+        win.space_check.toggle()
+        self.assertTrue(win._is_dirty())
+
     def test_slice_settings_keep_only_the_marks_inside(self) -> None:
         win = self.make()
         win.editor.setPlainText("c d e f g a b c")
@@ -203,9 +397,9 @@ class WindowPhase3Tests(base.WindowTestCase):
         self.assertEqual([(m.kind, m.offset) for m in win._marks],
                          [("tempo", 0), ("bookmark", 2)])
         self.assertFalse(win.chord_check.isChecked())
-        self.assertEqual(win.marks_list.count(), 2)
+        self.assertEqual(win.marks_list.count(), 1)         # Studio lists bookmarks; tempo is on Play
         self.assertEqual(win.profile_combo.currentText(), PR.CUSTOM)
-        self.assertIn("Bridge", win.marks_list.item(1).text())
+        self.assertIn("Bridge", win.marks_list.item(0).text())
 
     def test_builtin_profiles_leave_the_switches_alone(self) -> None:
         win = self.make()

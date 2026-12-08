@@ -13,6 +13,7 @@ in ``focus_guard``, ``main.HotkeyManager`` and ``audio``; everything here is ord
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -352,15 +353,46 @@ class Phase3Mixin:
     # ---- tempo changes and bookmarks -------------------------------------------------
 
     def _mark_offset(self) -> int:
-        return max(0, self.editor.textCursor().position())
+        """The text cursor's position; a selection marks the start of the selection."""
+        cur = self.editor.textCursor()
+        return max(0, cur.selectionStart() if cur.hasSelection() else cur.position())
+
+    def tempo_at(self, offset: int) -> float:
+        """The BPM in effect at ``offset`` (the last tempo change, or the base BPM)."""
+        before = [m for m in mark_mod.tempos(getattr(self, "_marks", ())) if m.offset <= offset]
+        return before[-1].bpm if before else self.bpm_spin.value()
+
+    def _step_number(self, offset: int) -> int:
+        """The 1-based step a character offset falls in, using the sheet's space reading."""
+        return mark_mod.step_index_at(self.editor.toPlainText(), offset,
+                                      self.space_check.isChecked()) + 1
+
+    def _sync_tempo_here(self) -> None:
+        """Keep the Tempo card's cursor BPM in step with the cursor and the marks."""
+        spin = getattr(self, "tempo_here", None)
+        if spin is None or not getattr(self, "_phase3_ready", False):
+            return
+        self._silent(spin, lambda: spin.setValue(self.tempo_at(self._mark_offset())))
+
+    def _at_a_step(self, offset: int) -> bool:
+        """True when a tempo change at ``offset`` would affect a real step (not past the end)."""
+        text = self.editor.toPlainText()
+        starts = mark_mod.token_starts(text, self.space_check.isChecked())
+        return bool(starts) and mark_mod.step_index_at(text, offset,
+                                                       self.space_check.isChecked()) < len(starts)
 
     def add_tempo_mark(self) -> None:
-        """A tempo change at the text cursor, using the Target BPM."""
-        bpm = self.bpm_spin.value()
+        """A tempo change at the text cursor, using the BPM shown for that spot."""
+        spin = getattr(self, "tempo_here", None)
+        bpm = spin.value() if spin is not None else self.bpm_spin.value()
         offset = self._mark_offset()
+        if not self._at_a_step(offset):
+            self._set_diag("Put the cursor on a note (not after the last one) to add a tempo change.")
+            return
         self._marks = mark_mod.normalize([*self._marks, mark_mod.tempo(offset, bpm)],
                                           len(self.editor.toPlainText()))
-        self._after_marks(f"Tempo change at offset {offset}: {bpm:g} BPM (saved with the song)")
+        self._after_marks(f"Tempo change at step {self._step_number(offset)}: {bpm:g} BPM "
+                          "(saved with the song)", select=offset)
 
     def add_bookmark(self) -> None:
         """A named place in the sheet, at the text cursor."""
@@ -370,21 +402,69 @@ class Phase3Mixin:
         offset = self._mark_offset()
         self._marks = mark_mod.normalize([*self._marks, mark_mod.bookmark(offset, label)],
                                           len(self.editor.toPlainText()))
-        self._after_marks(f"Bookmark at offset {offset}")
+        self._after_marks(f"Bookmark at step {self._step_number(offset)}", affects_playback=False)
 
-    def remove_mark(self) -> None:
+    def remove_bookmark(self) -> None:
+        """Remove the bookmark selected in the Bookmarks card (tempo changes stay)."""
         row = self.marks_list.currentRow()
-        if not (0 <= row < len(self._marks)):
-            self._set_diag("Select a mark in the list to remove it.")
+        bookmarks = mark_mod.bookmarks(self._marks)
+        if not (0 <= row < len(bookmarks)):
+            self._set_diag("Select a bookmark in the list to remove it.")
             return
-        gone = self._marks.pop(row)
-        kind = "tempo change" if gone.kind == mark_mod.TEMPO else "bookmark"
-        self._after_marks(f"Removed the {kind}")
+        offset = bookmarks[row].offset
+        self._marks = [m for m in self._marks
+                       if not (m.kind == mark_mod.BOOKMARK and m.offset == offset)]
+        self._after_marks(f"Removed the bookmark at step {self._step_number(offset)}",
+                          affects_playback=False)
 
-    def _after_marks(self, message: str) -> None:
-        self._refresh_marks()
+    def remove_tempo_mark(self) -> None:
+        """Remove the tempo change selected in the Tempo card (bookmarks stay)."""
+        row = self.tempo_marks_list.currentRow()
+        tempos = mark_mod.tempos(self._marks)
+        if not (0 <= row < len(tempos)):
+            self._set_diag("Select a tempo change in the list to remove it.")
+            return
+        offset = tempos[row].offset
+        self._marks = [m for m in self._marks
+                       if not (m.kind == mark_mod.TEMPO and m.offset == offset)]
+        self._after_marks(f"Removed the tempo change at step {self._step_number(offset)}")
+
+    def _on_tempo_mark_selected(self, _row: int) -> None:
+        """Show the selected tempo change in the edit controls."""
+        self._update_tempo_controls()
+
+    def _on_tempo_mark_bpm(self, bpm: float) -> None:
+        """Edit the BPM of the selected tempo change in place."""
+        row = self.tempo_marks_list.currentRow()
+        tempos = mark_mod.tempos(self._marks)
+        if not (0 <= row < len(tempos)):
+            return
+        target = tempos[row]
+        self._marks = mark_mod.normalize([
+            mark_mod.tempo(m.offset, bpm) if (m.kind == mark_mod.TEMPO and m.offset == target.offset)
+            else m for m in self._marks], len(self.editor.toPlainText()))
+        self._after_marks(f"Tempo change at step {self._step_number(target.offset)} is now "
+                          f"{bpm:g} BPM", select=target.offset)
+
+    def go_to_tempo_mark(self) -> None:
+        """Put the editor cursor on the selected tempo change."""
+        row = self.tempo_marks_list.currentRow()
+        tempos = mark_mod.tempos(self._marks)
+        if not (0 <= row < len(tempos)):
+            return
+        target = tempos[row]
+        self.editor.set_cursor(target.offset)
+        self.editor.setFocus()
+        self._sync_tempo_here()
+        self._set_diag(f"Moved to the tempo change at step {self._step_number(target.offset)}: "
+                       f"{target.bpm:g} BPM")
+
+    def _after_marks(self, message: str, select: int | None = None,
+                     affects_playback: bool = True) -> None:
+        self._refresh_marks(select)
         self._recalc_stats()
-        self.restart_from_marks()                      # a mark changed mid-run is heard at once
+        if affects_playback:
+            self.restart_from_marks()                  # a tempo changed mid-run is heard at once
         self._set_diag(message)
 
     def restart_from_marks(self) -> None:
@@ -420,16 +500,55 @@ class Phase3Mixin:
         self._resume_at = None
         self._resume_timer.stop()
 
-    def _refresh_marks(self) -> None:
+    def _refresh_marks(self, select: int | None = None) -> None:
+        """Rebuild the Studio bookmark list and the Tempo card's tempo-change list."""
         if not getattr(self, "marks_list", None):
             return
+        text = self.editor.toPlainText()
+        starts = mark_mod.token_starts(text, self.space_check.isChecked())
+        step_at = lambda off: bisect_left(starts, off) + 1  # noqa: E731 - one pass for every mark
+        current = self.marks_list.currentRow()
+        bookmarks = mark_mod.bookmarks(self._marks)
         self.marks_list.clear()
-        for mark in self._marks:
-            if mark.kind == mark_mod.TEMPO:
-                self.marks_list.addItem(f"Tempo {mark.bpm:g} BPM at offset {mark.offset}")
-            else:
-                self.marks_list.addItem(f"Bookmark '{mark.label}' at offset {mark.offset}")
-        self.marks_list.setCurrentRow(len(self._marks) - 1 if self._marks else -1)
+        for mark in bookmarks:
+            self.marks_list.addItem(f"{mark.label}  \u00b7  step {step_at(mark.offset)}")
+        self.marks_list.setCurrentRow(current if 0 <= current < len(bookmarks)
+                                     else (len(bookmarks) - 1 if bookmarks else -1))
+
+        if not getattr(self, "tempo_marks_list", None):
+            return
+        current = self.tempo_marks_list.currentRow()
+        tempos = mark_mod.tempos(self._marks)
+        self.tempo_marks_list.blockSignals(True)
+        self.tempo_marks_list.clear()
+        for mark in tempos:
+            self.tempo_marks_list.addItem(f"{mark.bpm:g} BPM  \u00b7  step "
+                                          f"{step_at(mark.offset)}")
+        if select is not None:
+            row = next((i for i, m in enumerate(tempos) if m.offset == select), -1)
+        else:
+            row = current if 0 <= current < len(tempos) else (len(tempos) - 1 if tempos else -1)
+        self.tempo_marks_list.setCurrentRow(row)
+        self.tempo_marks_list.blockSignals(False)
+        self._update_tempo_controls()
+        self._sync_tempo_here()
+        self._tab_marks[self._tab_index] = list(self._marks)
+        self._remember_marks(text)
+
+    def _update_tempo_controls(self) -> None:
+        """Enable the Tempo card's selected-change controls only when one is selected."""
+        if not getattr(self, "tempo_marks_list", None):
+            return
+        tempos = mark_mod.tempos(self._marks)
+        row = self.tempo_marks_list.currentRow()
+        has = 0 <= row < len(tempos)
+        self.tempo_empty.setVisible(not tempos)
+        self.tempo_marks_list.setVisible(bool(tempos))
+        self.tempo_edit_box.setVisible(bool(tempos))
+        for widget in (self.tempo_mark_bpm, self.tempo_go_btn, self.tempo_remove_btn):
+            widget.setEnabled(has)
+        if has:
+            self._silent(self.tempo_mark_bpm, lambda: self.tempo_mark_bpm.setValue(tempos[row].bpm))
 
     def _tempo_changes(self) -> tuple[tuple[int, int], ...]:
         """``PlaySettings.tempo_changes`` from the tempo marks (base delay per offset)."""

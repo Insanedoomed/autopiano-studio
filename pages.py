@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QScrollArea, QTreeWidget, QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QListWidget, QScrollArea, QTreeWidget, QVBoxLayout,
+                               QWidget)
 
 import paths
 import version
@@ -472,10 +473,64 @@ def build_play_page(win: "MainWindow") -> QWidget:
                         "Press Enter to fit the BPM to a printed length."), 3, 0)
     grid.setColumnStretch(0, 1)
     tempo.add(grid)
+    # Tempo changes belong beside the BPM they change, not three cards down in
+    # Studio: set the cursor, set the BPM for that section, add it.
+    tempo.add(_label("Tempo changes", "rowtitle"))
+    tempo_hint = _label("Add a BPM change at the text cursor in the active track. It is saved with "
+                        "that song, and V1 ignores it (the sheet itself is unchanged).", "hint")
+    tempo_hint.setWordWrap(True)
+    tempo.add(tempo_hint)
+    win.tempo_here = DSpin()
+    win.tempo_here.setRange(10.0, 3000.0)
+    win.tempo_here.setDecimals(2)
+    win.tempo_here.setValue(120.0)
+    win.tempo_here.setKeyboardTracking(False)
+    win.tempo_here.setToolTip("The BPM a new tempo change should use. It follows the cursor but does "
+                              "not change the song's base tempo until you add it.")
+    tempo.add(field("BPM at the cursor", win.tempo_here,
+                    "Set the BPM the section should use, then Add at cursor."))
+    win.tempo_add_btn = Button("Add at cursor", "tag")
+    win.tempo_add_btn.setToolTip("Save the BPM above as a tempo change at the text cursor. The same "
+                                 "action is in the sheet's right-click menu.")
+    tempo.add(win.tempo_add_btn)
+    win.tempo_empty = _label("No tempo changes in this track yet.", "hint")
+    win.tempo_empty.setWordWrap(True)
+    tempo.add(win.tempo_empty)
+    win.tempo_marks_list = QListWidget()
+    win.tempo_marks_list.setMaximumHeight(112)
+    win.tempo_marks_list.setToolTip("Tempo changes in this track. Double-click one to jump to it.")
+    tempo.add(win.tempo_marks_list)
+    win.tempo_edit_box = QWidget()
+    tempo_edit = QVBoxLayout(win.tempo_edit_box)
+    manager.spaced(tempo_edit, 0, 1)
+    win.tempo_mark_bpm = DSpin()
+    win.tempo_mark_bpm.setRange(10.0, 3000.0)
+    win.tempo_mark_bpm.setDecimals(2)
+    win.tempo_mark_bpm.setKeyboardTracking(False)
+    win.tempo_mark_bpm.setToolTip("Change the BPM of the selected tempo change.")
+    tempo_edit.addWidget(field("Selected change", win.tempo_mark_bpm,
+                               "Changing this edits the selected tempo change."))
+    tempo_row = _hbox(1)
+    win.tempo_go_btn = Button("Go to", "search", variant="ghost")
+    win.tempo_remove_btn = Button("Remove", "trash", variant="danger")
+    tempo_row.addWidget(win.tempo_go_btn)
+    tempo_row.addWidget(win.tempo_remove_btn)
+    tempo_row.addStretch(1)
+    tempo_edit.addLayout(tempo_row)
+    tempo.add(win.tempo_edit_box)
+    win.tempo_marks_list.currentRowChanged.connect(win._on_tempo_mark_selected)
+    win.tempo_marks_list.itemDoubleClicked.connect(lambda _item: win.go_to_tempo_mark())
+    win.tempo_mark_bpm.valueChanged.connect(win._on_tempo_mark_bpm)
+    win.tempo_add_btn.clicked.connect(win.add_tempo_mark)
+    win.tempo_go_btn.clicked.connect(win.go_to_tempo_mark)
+    win.tempo_remove_btn.clicked.connect(win.remove_tempo_mark)
+    for ed in win.editors:
+        ed.cursorPositionChanged.connect(
+            lambda widget=ed: win._sync_tempo_here() if widget is win.editor else None)
     win.space_check = _setting(tempo, "Spaces separate notes",
                               "How a space is read: a rest step (off) or just a gap between notes "
                               "(on). Sheets copied from a website use spaces as gaps.").toggle
-    win.space_check.toggled.connect(lambda _c: win._recalc_stats())
+    win.space_check.toggled.connect(lambda _c: (win._refresh_marks(), win._recalc_stats()))
     win.space_note = _label("", "hint")
     win.space_note.setWordWrap(True)
     win.space_note.setVisible(False)             # says what both readings cost, when it matters

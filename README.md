@@ -219,6 +219,9 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
 * **MIDI import:** `.mid` is quantized to a step grid, fitted to the 61 keys, grouped into chords,
   and shown as a preview (notes/chords/steps) before *Insert*; nothing is saved until you do.
 * **Tempo changes and bookmarks** are stored in the song header's `marks:` line, which V1 ignores.
+  Add a tempo change at the text cursor from the Tempo card (or the sheet's right-click menu), then
+  jump to it, retune it, or remove it from the same card; named bookmarks are in the Play drawer's
+  **Bookmarks** card.
 * **Humanize profiles** save the current humanize/strum values under a name
   (`autopiano_profiles.json`); a song's `profile:` line restores them.
 * **Song analysis:** difficulty (0-100), peak notes/second, key range and estimated key.

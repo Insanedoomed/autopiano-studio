@@ -21,6 +21,16 @@
 * **The 3-2-1 count-in is a badge, not a floating digit.** It is centred over the overlay, drawn in
   a translucent disc with an accent ring, and it shrinks to fit the slim Bar style instead of being
   clipped.
+* **Tempo changes live in the Tempo card now.** Put the cursor in the sheet, set *BPM at the cursor*,
+  and press *Add at cursor*; the change is saved in the song header and the player follows it. The
+  card lists every tempo change with its step, and a selected one can be retuned, jumped to, or
+  removed. Useful for songs like Rush E that change tempo mid-piece; right-clicking the sheet also
+  offers *Add tempo change at cursor*. Each of the three tracks keeps its own tempo map and file
+  target, and the Tempo card follows the active track. The Play drawer's **Bookmarks** card lists
+  only bookmarks, so tempo changes have one home and the two lists cannot disagree.
+* **Marks stay on their note, and unsaved marks are never lost silently.** Typing or deleting text
+  before a tempo change or bookmark moves it with the note, and adding, retuning or removing a mark
+  asks to save before the song is closed or another one is opened.
 * The player path - parsing, timing, input, safety, saving and the song format - is unchanged from
   V1.3.6. This build is V1.4 for testing; it is not released yet.
 
