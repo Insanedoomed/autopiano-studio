@@ -2038,11 +2038,54 @@ class WindowShellTests(WindowTestCase):
 
     def test_animations_can_be_switched_off_and_on(self) -> None:
         win = self.make()
+        changes: list[int] = []
+
+        def changed() -> None:
+            changes.append(1)
+
+        manager.changed.connect(changed)
+        self.addCleanup(manager.changed.disconnect, changed)
         win.motion_check.setChecked(True)
         self.assertTrue(manager.animations)
+        self.assertEqual(win.motion_check._pos.value, 1.0)
         win.motion_check.setChecked(False)
         self.assertFalse(manager.animations)
+        self.assertEqual(win.motion_check._pos.value, 0.0)    # the knob lands at once
         self.assertFalse(Prefs(self.settings).animations)
+        self.assertEqual(changes, [])                         # no page relayout or sheet re-polish
+        win.motion_check.setChecked(True)
+        self.assertEqual(win.motion_check._pos.value, 1.0)
+        self.assertEqual(changes, [])
+        win._on_theme_clicked("Aurora")                        # a real visual change still relayouts
+        self.assertTrue(changes)
+
+    def test_turning_animations_off_stops_a_running_fade(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.motion_check.setChecked(True)             # animations on, so a fade starts
+        self.pump()
+        win.stack.setCurrentIndex(1)                  # a page fade is now running
+        page = win.stack.currentWidget()
+        self.assertIsNotNone(page.graphicsEffect())
+        win.motion_check.setChecked(False)
+        self.assertIsNone(page.graphicsEffect())
+        self.assertIsNone(win.stack._fx_anim)
+        win.motion_check.setChecked(True)
+        win._on_theme_clicked("Aurora")               # a theme crossfade is now running
+        overlay = getattr(win.centralWidget(), "_fade_overlay", None)
+        self.assertIsNotNone(overlay)
+        win.motion_check.setChecked(False)
+        self.assertIsNone(getattr(win.centralWidget(), "_fade_overlay", None))
+        self.assertFalse(overlay.isVisible())         # gone at once, not on the next loop turn
+        win.motion_check.setChecked(True)
+        win.stack.setCurrentIndex(0)                  # a page fade and a crossfade together
+        win._on_theme_clicked("Cobalt")
+        overlay = getattr(win.centralWidget(), "_fade_overlay", None)
+        self.assertIsNotNone(overlay)
+        win.motion_check.setChecked(False)
+        self.assertIsNone(win.stack.currentWidget().graphicsEffect())
+        self.assertIsNone(getattr(win.centralWidget(), "_fade_overlay", None))
+        self.assertFalse(overlay.isVisible())
 
     def test_theme_click_applies_to_app_and_hud(self) -> None:
         win = self.make()

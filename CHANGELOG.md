@@ -4,6 +4,12 @@
 
 ### A calmer, sharper studio, and six new themes
 
+* **The Animations switch no longer repaints the window.** Flipping it re-laid out every page
+  and repainted the whole window - a relayout that can show as a white flash - and the switch's
+  knob kept moving with the old setting (off animated, on jumped). It now changes only the
+  motion flag, snaps its knob at once, and leaves the layout and the stylesheet alone. A page
+  fade or theme crossfade that is still running lands at once instead of repainting the page.
+  A theme, scale or rounding change still repaints the app as before.
 * **The Mini Player gives the window back properly.** Leaving it used to restore a stale size: a
   maximized window came back as a small window in the corner with the rest of the screen blank.
   The window now returns at the size and position it had, stays maximized when it was maximized,

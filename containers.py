@@ -463,6 +463,10 @@ class PageStack(QStackedWidget):
                 pass
             self._fx_page = None
 
+    def finish_transition(self) -> None:
+        """Land the current page at full opacity (the Animations switch just went off)."""
+        self._finish_fade()
+
     def setCurrentIndex(self, index: int) -> None:  # noqa: N802
         if index == self.currentIndex() or not manager.animations or not self.isVisible():
             self._finish_fade()
@@ -1079,15 +1083,22 @@ class Drawer(QWidget, _StyledMixin):
         return QSize(round(self.full_width() * self._t.value), self._content.sizeHint().height())
 
 
+def finish_crossfade(target: QWidget) -> None:
+    """Remove a theme crossfade overlay at once (the Animations switch just went off)."""
+    old = getattr(target, "_fade_overlay", None)
+    if old is None:
+        return
+    try:
+        old.hide()                 # not one more frame of the old skin
+        old.deleteLater()
+    except RuntimeError:
+        pass
+    target._fade_overlay = None  # type: ignore[attr-defined]
+
+
 def crossfade(target: QWidget, apply: Callable[[], None], ms: int | None = None) -> None:
     """Run ``apply`` (a theme change) and fade from the old look to the new one."""
-    old = getattr(target, "_fade_overlay", None)
-    if old is not None:
-        try:
-            old.deleteLater()
-        except RuntimeError:
-            pass
-        target._fade_overlay = None  # type: ignore[attr-defined]
+    finish_crossfade(target)
     if not manager.animations or not target.isVisible():
         apply()
         return

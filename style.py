@@ -3,7 +3,8 @@
 ``manager`` is a process-wide singleton. Custom widgets read ``manager.palette``
 and ``manager.metrics`` while they paint, and the stock widgets are styled by the
 application stylesheet that :meth:`StyleManager.apply_stylesheet` installs. When
-anything changes the ``changed`` signal fires once, after the sheet is applied.
+the theme or metrics change, the ``changed`` signal fires once, after the sheet is
+applied; the animations flag alone needs no repaint.
 
 Layout margins and fixed sizes are registered here too (``spaced`` / ``sized``)
 so a UI-scale or density change can re-apply them without rebuilding any page.
@@ -46,7 +47,12 @@ class StyleManager(QObject):
     def configure(self, theme: Theme | None = None, *, scale: float | None = None,
                   density: float | None = None, radius: int | None = None,
                   animations: bool | None = None, apply: bool = True) -> None:
-        """Change any of theme / scale / density / radius / animations and re-apply."""
+        """Change any of theme / scale / density / radius / animations and re-apply.
+
+        The animations flag alone changes no colours or sizes, so it does not re-apply
+        the sheet or make every widget re-lay out; that relayout can show as the white
+        flash seen when the Animations switch was clicked.
+        """
         if theme is not None:
             self.theme = theme
             self.palette = derive_palette(theme)
@@ -58,9 +64,11 @@ class StyleManager(QObject):
             self._reapply_registry()
         if animations is not None:
             self.animations = bool(animations)
-        if apply:
+        structural = theme is not None or bool(updates)
+        if apply and structural:
             self.apply_stylesheet()
-        self.changed.emit()
+        if structural:
+            self.changed.emit()
 
     def apply_stylesheet(self) -> None:
         """Install the application stylesheet for the current palette and metrics.

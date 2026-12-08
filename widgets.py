@@ -265,7 +265,11 @@ class Toggle(QCheckBox, _StyledMixin):
     def setChecked(self, checked: bool) -> None:  # noqa: N802
         super().setChecked(checked)
         if not self.isVisible():
-            self._pos.set(1.0 if checked else 0.0)
+            self.snap()
+
+    def snap(self) -> None:
+        """Jump the knob to the current state, stopping any running knob animation."""
+        self._pos.set(1.0 if self.isChecked() else 0.0)
 
     def hitButton(self, pos) -> bool:  # noqa: N802
         """The whole widget (switch and label) is clickable, not just Qt's tiny indicator area."""

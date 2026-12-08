@@ -43,7 +43,7 @@ import storage
 import version
 import welcome as welcome_mod
 from audio import AudioOutput, SwitchBackend
-from containers import PageStack, Sidebar, crossfade
+from containers import PageStack, Sidebar, crossfade, finish_crossfade
 from editor_tools import SheetEditor
 from engine import (PAUSED, PLAYING, STOPPED, Engine, Job, PlaybackClock,
                     PlayInfo, PlaySettings, StepInfo, bpm_to_ms, build_plan, format_clock,
@@ -2588,7 +2588,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _on_motion_toggled(self, on: bool) -> None:
         manager.configure(animations=on, apply=False)
+        self.motion_check.snap()          # the knob moved with the old flag; land it at once
         self._prefs.animations = on
+        if not on:                        # stop any whole-page fade that is still running
+            self.stack.finish_transition()
+            finish_crossfade(self.centralWidget())
 
     # ------------------------------------------------------------- layout modes
 
