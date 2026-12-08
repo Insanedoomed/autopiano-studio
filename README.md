@@ -280,6 +280,13 @@ dots into spaces, so **Spaces separate notes** (Tempo card) decides whether a sp
 **Match length** (`3:06`) sets the BPM so the sheet plays for exactly that long. The switch is
 remembered and saved with the song; BPM mode skips Humanize and Fatigue so the grid stays even.
 
+A file saved with the wrong **Division** shows its step rate as the BPM: Rush E's 95 ms step reads
+632 BPM at 1/4 notes but 158 at 1/16. Loading such a song reads it at the division that gives a
+real tempo, and the Library's BPM column shows the same number. A legacy file never had a division,
+so it is always read at the musical one; a BPM-mode file whose BPM is really a step rate is
+relabelled the same way, and a tempo change is rescaled with the song so it still lands on the same
+step. A saved division that already reads a real tempo is kept. The step length never changes.
+
 ## If something goes wrong
 
 * **Nothing happens when I press Play:** pick the game window first; until you do, a run pauses. Also

@@ -21,7 +21,7 @@ from typing import Iterable, Mapping
 
 import feel
 import storage
-from engine import PlaySettings, estimate_duration_s, format_clock, ms_to_bpm, parse_sheet, sheet_stats
+from engine import PlaySettings, estimate_duration_s, format_clock, parse_sheet, sheet_stats
 
 STATE_FILE = "autopiano_library.json"
 SETLIST_DIR = "Setlists"
@@ -68,8 +68,7 @@ def read_info(path: Path) -> tuple[SongInfo, frozenset[int]]:
     """Read one song file into a :class:`SongInfo` plus its shingle set."""
     song = storage.read_song(path)
     delay = max(1, int(song.resolved_delay() or song.delay_ms or DEFAULT_DELAY_MS))
-    beat_div = song.beat_div if song.beat_div in (4, 8, 16) else 4
-    bpm = song.bpm if (song.mode == "bpm" and song.bpm) else ms_to_bpm(delay, beat_div)
+    bpm, beat_div = song.display_tempo()        # a wrong division reads a step rate, not a tempo
     spaces = bool(song.space_is_separator)
     parsed = parse_sheet(song.sheet, space_is_separator=spaces)
     stats = sheet_stats(parsed.events)

@@ -33,8 +33,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import marks as mark_mod
 import paths
-from engine import bpm_to_ms, ms_to_bpm, round_half_up
+from engine import bpm_to_ms, ms_to_bpm, musical_division, round_half_up
 
 MARKER = "---MUSIC---"
 RECOVERY_NAME = "autorecovery_state.tmp"
@@ -96,6 +97,58 @@ class SongData:
         which is how their delay was tuned.
         """
         return self.mode == "bpm"
+
+    def display_tempo(self) -> tuple[float, int]:
+        """The ``(BPM, division)`` pair to show and load this song at.
+
+        In ``ms`` mode the step length is the truth, so the BPM is derived and a division
+        that reads a step rate is repaired (Rush E's 95 ms step: 632 BPM at 1/4 notes reads
+        as 158 at 1/16). In ``bpm`` mode the pair is the truth, but a pair that reads an
+        impossible tempo (519 BPM at 1/4) is relabelled at the musical division; the step
+        delay is kept, so the song plays exactly the same. Tempo changes move to the same
+        division through :meth:`display_marks`, which keeps every mark's delay.
+        """
+        own = self.beat_div if self.beat_div in (4, 8, 16) else None
+        div = own or 4
+        if self.mode == "bpm" and self.bpm and self.bpm > 0 and own is not None:
+            delay = bpm_to_ms(self.bpm, div)
+            new = musical_division(delay, div)
+            return (self.bpm, div) if new == div or not self._marks_fit(
+                new) else (ms_to_bpm(delay, new), new)
+        if self.delay_ms is None:
+            return self.bpm or 0.0, div
+        bpm = ms_to_bpm(self.delay_ms, div)
+        new = musical_division(self.delay_ms, div, keep_if_musical=own is not None)
+        if new == div or not self._marks_fit(new):
+            return bpm, div
+        return ms_to_bpm(self.delay_ms, new), new
+
+    def _marks_fit(self, new_div: int) -> bool:
+        """True when every tempo change can move to ``new_div`` without leaving the BPM range."""
+        marks = mark_mod.from_extras(self.extras)
+        if not marks or new_div == (self.beat_div or 4):
+            return True
+        factor = (self.beat_div or 4) / new_div
+        return all(m.kind != mark_mod.TEMPO
+                   or mark_mod.MIN_BPM <= m.bpm * factor <= mark_mod.MAX_BPM
+                   for m in marks)
+
+    def display_division(self) -> int:
+        """Division to read this song's tempo at (see :meth:`display_tempo`)."""
+        return self.display_tempo()[1]
+
+    def display_marks(self) -> list[mark_mod.Mark]:
+        """Marks at the displayed division, each tempo rescaled to keep its step delay."""
+        own = self.beat_div if self.beat_div in (4, 8, 16) else 4
+        return mark_mod.rescale(mark_mod.from_extras(self.extras), own,
+                                self.display_division())
+
+    def tempo_note(self) -> str:
+        """A short note when this file's tempo had to be re-read for display ("" if not)."""
+        bpm, div = self.display_tempo()
+        if not bpm or div == (self.beat_div or 4):
+            return ""
+        return f"tempo read as {bpm:.0f} BPM at 1/{div} notes"
 
 
 # --------------------------------------------------------------------------

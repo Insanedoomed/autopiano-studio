@@ -588,7 +588,7 @@ class Phase3Mixin:
 
     def apply_song_extras(self, song: "SongData") -> None:
         """Marks and the per-song humanize profile from a loaded song's header."""
-        self._marks = mark_mod.normalize(mark_mod.from_extras(song.extras),
+        self._marks = mark_mod.normalize(song.display_marks(),
                                           len(self.editor.toPlainText()))
         self._refresh_marks()
         swing = getattr(self, "swing_spin", None)

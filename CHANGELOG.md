@@ -18,6 +18,17 @@
   opens the Theme card from any page. A stock V1.3.6 profile gets the new Cobalt skin once on the
   first V1.4 run - F9 still cycles all 33 - the Theme card and the status line say how many skins
   there are, and the HUD card names the current theme's HUD skin.
+* **The BPM is read at the note value the sheet actually uses.** A sheet copied from a site
+  carries a step length but not the note value one step stands for; saved with the default 1/4
+  division it printed its step rate as the BPM - Rush E showed 632 BPM instead of 158. A song
+  whose reading is outside any piece's tempo now opens at the division that reads a real tempo
+  (Rush E: 1/16 notes, 158 BPM); legacy files, which never had a division, are read that way even
+  when the default 1/4 happens to give a plausible number, and a BPM-mode file whose BPM is
+  really a step rate is relabelled at the musical division (it plays the same step). Tempo
+  changes move to the new division too, so each change still lands on exactly the same step.
+  The Library's BPM column shows the same number, and the status line says which reading it
+  used. A saved division that already reads a real tempo keeps its own; the step length and
+  the playback are unchanged.
 * **A V1.4 signature.** A hairline of the theme's accent runs across the top of the window, and
   every card header icon sits in a soft accent chip, so a theme switch is visible at a glance.
 

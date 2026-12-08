@@ -405,6 +405,27 @@ class LibraryIndexTests(unittest.TestCase):
         self.assertEqual(round(self.idx.get("Bpm Song").bpm), 300)
         self.assertEqual(round(self.idx.get("Ms Song").bpm), round(eng.ms_to_bpm(250, 4)))
 
+    def test_a_legacy_song_is_read_at_a_musical_division(self) -> None:
+        (self.tmp / "Old Tune.txt").write_bytes(
+            b"220\r\nGeneral\r\nNone\r\n---MUSIC---\r\nu u u u")
+        self.idx.refresh()
+        self.assertAlmostEqual(self.idx.get("Old Tune").bpm, eng.ms_to_bpm(220, 8), places=2)
+        self.assertEqual(self.idx.get("Old Tune").beat_div, 8)
+
+    def test_a_fast_song_saved_at_the_wrong_division_shows_its_real_bpm(self) -> None:
+        storage.write_song(self.tmp / "Rush Like.txt", storage.SongData(
+            sheet="u u u u", delay_ms=95, bpm=631.58, beat_div=4, mode="ms"))
+        self.idx.refresh()
+        self.assertAlmostEqual(self.idx.get("Rush Like").bpm, eng.ms_to_bpm(95, 16), places=2)
+
+    def test_a_bpm_song_whose_bpm_is_a_step_rate_is_relabelled(self) -> None:
+        storage.write_song(self.tmp / "Fast Exact.txt", storage.SongData(
+            sheet="u u u u", delay_ms=115, bpm=519.5, beat_div=4, mode="bpm"))
+        self.idx.refresh()
+        info = self.idx.get("Fast Exact")
+        self.assertAlmostEqual(info.bpm, eng.ms_to_bpm(115, 16), places=2)
+        self.assertEqual(info.beat_div, 16)
+
     def test_unreadable_file_is_reported_not_fatal(self) -> None:
         self.idx.refresh()
         with mock.patch("library.read_info", side_effect=OSError("denied")):

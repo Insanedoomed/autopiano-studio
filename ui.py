@@ -1409,7 +1409,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._apply_song_settings(song)
         self._mark_saved()
         self._recalc_stats()
-        self._set_diag(f"Opened {label} - press Save to keep it in your library")
+        note = song.tempo_note()
+        self._set_diag(f"Opened {label} - press Save to keep it in your library"
+                       + (f" ({note})" if note else ""))
 
     def _open_dialog(self) -> None:
         chosen, _filter = QFileDialog.getOpenFileNames(
@@ -1884,20 +1886,20 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.current_song.setText(name)
         self._recalc_stats()
         self._touch_recent(name)
+        note = song.tempo_note()
         self._set_diag(song.warnings[0] if song.warnings else
-                       f"Loaded {path.name} ({'legacy' if song.legacy else 'new'} format)")
+                       f"Loaded {path.name} ({'legacy' if song.legacy else 'new'} format)"
+                       + (f" - {note}" if note else ""))
 
     def _apply_song_settings(self, song: storage.SongData) -> None:
         """Restore tempo (never lose it) and, for new-format files, the saved extras."""
         on = bool(song.space_is_separator)               # a file without the key was made with rests
         self._silent(self.space_check, lambda: self.space_check.setChecked(on))
         self.editor.set_space_is_separator(on)          # each tab keeps its own reading
-        if song.beat_div in (4, 8, 16):
-            self.div_combo.blockSignals(True)
-            self.div_combo.setCurrentText(str(song.beat_div))
-            self.div_combo.blockSignals(False)
+        bpm, div = song.display_tempo()                   # a step rate is read as a real tempo
+        self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(div)))
         if song.mode == "bpm" and song.bpm and song.beat_div:
-            self._block(self.bpm_spin, song.bpm)
+            self._block(self.bpm_spin, bpm)
             self._set_mode("bpm")                    # delay is derived from bpm + division
         else:
             if song.delay_ms:

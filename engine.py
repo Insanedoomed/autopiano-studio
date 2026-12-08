@@ -96,6 +96,35 @@ def ms_to_bpm(delay_ms: float, beat_div: int = 4) -> float:
     return (60000 / delay_ms) * (4 / beat_div)
 
 
+#: The BPM window pieces are written in. A reading outside it is a step rate, not a tempo.
+MUSICAL_BPM = (20.0, 300.0)
+#: The tempo a repaired division aims at (the middle of the usual range).
+DEFAULT_BPM = 120.0
+
+
+def musical_division(delay_ms: float, current: int = 4, *,
+                     keep_if_musical: bool = True) -> int:
+    """The division that makes ``delay_ms`` read as a real tempo.
+
+    A sheet copied from a site stores a step length but not the note value one step stands
+    for. Saved with the wrong division it shows the step rate as the BPM - Rush E's 95 ms
+    step reads 632 BPM at 1/4 notes, though the piece is about 158 BPM at 1/16 notes - so a
+    reading outside :data:`MUSICAL_BPM` is re-read at the division closest to a normal tempo.
+
+    ``keep_if_musical`` keeps ``current`` when its reading is already musical, so a saved
+    choice is respected. A legacy file never had a division (1/4 is only the default), so it
+    is read at the musical one even when the default happens to give a plausible number.
+    """
+    div = current if current in (4, 8, 16) else 4
+    if delay_ms <= 0:
+        return div
+    bpm = ms_to_bpm(delay_ms, div)
+    if keep_if_musical and MUSICAL_BPM[0] <= bpm <= MUSICAL_BPM[1]:
+        return div
+    return min((4, 8, 16),
+               key=lambda d: abs(math.log2(ms_to_bpm(delay_ms, d) / DEFAULT_BPM)))
+
+
 def effective_delay_ms(delay_ms: float, speed: float, sustain: bool) -> int:
     """Base delay after speed and Sustain Simulation (before jitter and clamp).
 

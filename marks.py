@@ -120,6 +120,27 @@ def from_extras(extras: dict[str, str] | None) -> list[Mark]:
     return decode((extras or {}).get(KEY, ""))
 
 
+def rescale(marks: Iterable[Mark], old_div: int, new_div: int) -> list[Mark]:
+    """The same marks read at another beat division, each tempo keeping its step delay.
+
+    A tempo change is a quarter-note BPM at the song's division, and
+    ``bpm_to_ms(bpm, div) = 60000 / bpm * 4 / div``. Moving 1/4 -> 1/16 therefore divides
+    every tempo by four and leaves every mark's delay exactly as it was.
+    """
+    marks = list(marks)
+    if old_div == new_div or old_div <= 0 or new_div <= 0:
+        return normalize(marks)
+    factor = old_div / new_div
+    out = []
+    for m in marks:
+        if m.kind == TEMPO:
+            bpm = min(MAX_BPM, max(MIN_BPM, round(m.bpm * factor, 2)))
+            out.append(replace(m, bpm=bpm))
+        else:
+            out.append(m)
+    return normalize(out)
+
+
 def to_extras(extras: dict[str, str] | None, marks: Iterable[Mark]) -> dict[str, str]:
     """A copy of ``extras`` with the ``marks`` line set (removed when there are no marks)."""
     out = dict(extras or {})

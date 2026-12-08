@@ -1179,6 +1179,61 @@ class WindowV1CompatibilityTests(WindowTestCase):
         self.assertTrue(win._settings_from_ui().tempo_exact)
         self.assertEqual(win.delay_spin.value(), eng.bpm_to_ms(150.0, 4))
 
+    def test_loading_a_fast_song_reads_the_bpm_at_the_right_division(self) -> None:
+        win = self.make()
+        storage.write_song(self.tmp / "Fast Song.txt", storage.SongData(
+            sheet="u u u u", delay_ms=95, bpm=631.58, beat_div=4, mode="ms"))
+        win._refresh_tree()
+        win.library_panel.select_name("Fast Song")
+        win._load_selected()
+        self.pump()
+        self.assertEqual(win._mode, "ms")
+        self.assertEqual(win.delay_spin.value(), 95)             # the song's step is untouched
+        self.assertEqual(win.div_combo.currentText(), "16")
+        self.assertAlmostEqual(win.bpm_spin.value(), eng.ms_to_bpm(95, 16), places=2)
+        self.assertIn("1/16", win.diag.text())
+
+    def test_a_bpm_song_with_a_step_rate_bpm_is_relabelled_without_changing_the_step(self) -> None:
+        win = self.make()
+        storage.write_song(self.tmp / "Fast Exact.txt", storage.SongData(
+            sheet="u u u u", delay_ms=115, bpm=519.5, beat_div=4, mode="bpm"))
+        win._refresh_tree()
+        win.library_panel.select_name("Fast Exact")
+        win._load_selected()
+        self.pump()
+        self.assertEqual(win._mode, "bpm")                      # still exact timing
+        self.assertEqual(win.div_combo.currentText(), "16")
+        self.assertAlmostEqual(win.bpm_spin.value(), 130.43, places=2)
+        self.assertEqual(win.delay_spin.value(), eng.bpm_to_ms(519.5, 4))   # same step
+        self.assertIn("1/16", win.diag.text())
+
+    def test_a_legacy_song_is_read_at_a_musical_division(self) -> None:
+        win = self.make()
+        (self.tmp / "Old Tune.txt").write_bytes(
+            b"220\r\nGeneral\r\nNone\r\n---MUSIC---\r\nu u u u")
+        win._refresh_tree()
+        win.library_panel.select_name("Old Tune")
+        win._load_selected()
+        self.pump()
+        self.assertEqual(win.delay_spin.value(), 220)            # the step is untouched
+        self.assertEqual(win.div_combo.currentText(), "8")
+        self.assertAlmostEqual(win.bpm_spin.value(), eng.ms_to_bpm(220, 8), places=2)
+        self.assertIn("1/8", win.diag.text())
+
+    def test_a_song_with_tempo_changes_keeps_each_change_in_time(self) -> None:
+        win = self.make()
+        storage.write_song(self.tmp / "Marked Song.txt", storage.SongData(
+            sheet="u u u u", delay_ms=95, bpm=631.58, beat_div=4, mode="ms",
+            extras={"marks": "t@0=155"}))
+        win._refresh_tree()
+        win.library_panel.select_name("Marked Song")
+        win._load_selected()
+        self.pump()
+        self.assertEqual(win.div_combo.currentText(), "16")
+        self.assertAlmostEqual(win.bpm_spin.value(), 157.89, places=2)
+        self.assertAlmostEqual(win._marks[0].bpm, 38.75, places=2)
+        self.assertEqual(win._settings_from_ui().tempo_changes[0][1], eng.bpm_to_ms(155, 4))
+
     def test_match_length_fits_the_bpm_to_the_printed_time(self) -> None:
         win = self.make()
         sheet = "a b c d e f g h"

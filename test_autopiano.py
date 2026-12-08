@@ -48,6 +48,14 @@ class TempoTests(unittest.TestCase):
                 bpm = round(E.ms_to_bpm(ms, div), 2)
                 self.assertEqual(E.bpm_to_ms(bpm, div), ms, (ms, div))
 
+    def test_musical_division_repairs_a_step_rate_read_as_a_tempo(self) -> None:
+        self.assertEqual(E.musical_division(95, 4), 16)     # 632 BPM at 1/4 -> 158 at 1/16
+        self.assertEqual(E.musical_division(107, 4), 16)    # 561 BPM -> 140
+        self.assertEqual(E.musical_division(250, 4), 4)     # 60 BPM is already a real tempo
+        self.assertEqual(E.musical_division(1000, 8), 8)    # 30 BPM stays
+        self.assertEqual(E.musical_division(220, 4, keep_if_musical=False), 8)   # 273 -> 136
+        self.assertEqual(E.musical_division(0, 8), 8)       # nothing to read
+
     def test_effective_delay(self) -> None:
         self.assertEqual(E.effective_delay_ms(205, 1.0, False), 205)
         self.assertEqual(E.effective_delay_ms(205, 1.3, False), 158)
@@ -322,6 +330,38 @@ class NewFormatTests(unittest.TestCase):
         self.assertEqual(first, "169")
         self.assertTrue(second.startswith("format:"))
         self.assertEqual(text.split("\r\n")[text.split("\r\n").index(S.MARKER) + 1], "abc")
+
+    def test_a_wrong_division_is_repaired_only_for_an_impossible_bpm(self) -> None:
+        song = S.parse_song_text("95\r\nformat: 2\r\nbpm: 631.58\r\nbeat_div: 4\r\nmode: ms\r\n"
+                                 f"{S.MARKER}\r\nu u")
+        self.assertEqual(song.display_division(), 16)
+        self.assertIn("1/16", song.tempo_note())
+        slow = S.SongData(sheet="u", delay_ms=250, beat_div=4, mode="ms")
+        self.assertEqual((slow.display_division(), slow.tempo_note()), (4, ""))
+        legacy = S.SongData(sheet="u", delay_ms=220)        # no division was ever saved
+        self.assertEqual(legacy.display_division(), 8)       # 273 BPM reads as 136 at 1/8
+        self.assertIn("1/8", legacy.tempo_note())
+        marked = S.SongData(sheet="u", delay_ms=95, beat_div=4, mode="ms",
+                            extras={"marks": "t@0=155"})
+        self.assertEqual(marked.display_division(), 16)     # a tempo change moves with the song
+        self.assertIn("1/16", marked.tempo_note())
+        scaled = marked.display_marks()[0]
+        self.assertAlmostEqual(scaled.bpm, 38.75, places=2)
+        self.assertEqual(S.bpm_to_ms(scaled.bpm, 16), S.bpm_to_ms(155, 4))   # same step
+        steady = S.SongData(sheet="u", delay_ms=387, beat_div=4, mode="ms",
+                            extras={"marks": "t@0=155"})
+        self.assertEqual(steady.display_division(), 4)       # already a real tempo
+        self.assertEqual(steady.display_marks()[0].bpm, 155.0)
+        extreme = S.SongData(sheet="u", delay_ms=95, beat_div=4, mode="ms",
+                             extras={"marks": "t@0=15"})
+        self.assertEqual(extreme.display_division(), 4)      # 15/4 would leave the BPM floor
+        self.assertEqual(extreme.display_marks()[0].bpm, 15.0)   # so nothing is retimed
+        exact = S.SongData(sheet="u", delay_ms=115, bpm=519.5, beat_div=4, mode="bpm")
+        shown_bpm, shown_div = exact.display_tempo()
+        self.assertEqual(shown_div, 16)                     # 519.5 at 1/4 is a step rate
+        self.assertAlmostEqual(shown_bpm, S.ms_to_bpm(S.bpm_to_ms(519.5, 4), 16), places=2)
+        self.assertEqual(S.bpm_to_ms(shown_bpm, shown_div), S.bpm_to_ms(519.5, 4))  # same step
+        self.assertIn("1/16", exact.tempo_note())
 
     def test_ms_mode_tempo_survives_a_round_trip(self) -> None:
         for ms in (90, 111, 169, 205, 250):
