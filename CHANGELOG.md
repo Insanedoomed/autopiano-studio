@@ -29,6 +29,22 @@
   The Library's BPM column shows the same number, and the status line says which reading it
   used. A saved division that already reads a real tempo keeps its own; the step length and
   the playback are unchanged.
+* **A song without a saved speed starts at 1.0x.** Speed is saved with each V1.4 song, but a V1
+  file has no speed line; loading one kept whatever the Speed slider was set to for the last
+  song, so a 1:38 sheet could play in 0:50 while its BPM label stayed the same. A V1 file now
+  opens at 1.0x, a V1.4 song still opens at its own saved speed, and the Tempo card says what a
+  non-1.0x speed does to the played tempo and length.
+* **A partial loop shows the whole song's length too.** With Loop End at 50%, the Play page's
+  duration said "0:50" for a 1:38 song and hid the other half. It now says "0:50 of 1:38", so a
+  short reading from a loop can never be mistaken for the song's own length.
+* **A song's own tempo map sets its Library BPM and length.** The Library listed the base tempo
+  and the length before any tempo change, so a song whose first step comes from a tempo change
+  (106 BPM on a 212 BPM base) read 212 BPM and a short length instead of the song's own. It now
+  reads the saved tempo changes and shows the BPM in effect at the first step. When a change sits
+  on the first step, the Tempo card says "Starts at 106 BPM: the tempo change at the first step
+  overrides Target BPM." The Tempo card also says what the Speed slider does: at 2x it shows
+  "1.0x: 106 BPM. At 2x: about 212 BPM and 0:50.", so a fast playback can never be mistaken
+  for the song's own tempo.
 * **A V1.4 signature.** A hairline of the theme's accent runs across the top of the window, and
   every card header icon sits in a soft accent chip, so a theme switch is visible at a glance.
 

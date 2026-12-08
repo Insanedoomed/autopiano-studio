@@ -279,6 +279,8 @@ sites like sheetmusicgo.com write `3.0.W.r.`; a dot only separates notes, and th
 dots into spaces, so **Spaces separate notes** (Tempo card) decides whether a space is a rest or a gap.
 **Match length** (`3:06`) sets the BPM so the sheet plays for exactly that long. The switch is
 remembered and saved with the song; BPM mode skips Humanize and Fatigue so the grid stays even.
+Speed is saved with a V1.4 song, so it opens at that speed. A V1 file has no speed line and always
+opens at 1.0x - it never inherits the speed left on from another song.
 
 A file saved with the wrong **Division** shows its step rate as the BPM: Rush E's 95 ms step reads
 632 BPM at 1/4 notes but 158 at 1/16. Loading such a song reads it at the division that gives a
@@ -286,6 +288,16 @@ real tempo, and the Library's BPM column shows the same number. A legacy file ne
 so it is always read at the musical one; a BPM-mode file whose BPM is really a step rate is
 relabelled the same way, and a tempo change is rescaled with the song so it still lands on the same
 step. A saved division that already reads a real tempo is kept. The step length never changes.
+
+A partial **Loop range** shows both lengths in *Est. duration*: the loop and the whole sheet
+("0:50 of 1:38").
+
+The Library lists the song itself at 1.0x speed, with its tempo changes: the BPM column shows the
+BPM in effect at the first step and the time includes every later change. When a tempo change sits
+on the first step, the Tempo card says so under Target BPM ("Starts at 106 BPM: the tempo change at
+the first step overrides Target BPM."). When **Speed** is not
+1.0x, the Tempo card says what the playback actually does ("1.0x: 106 BPM. At 2x: about 212 BPM
+and 0:50."), so a faster or slower run is never mistaken for the sheet's own tempo.
 
 ## If something goes wrong
 

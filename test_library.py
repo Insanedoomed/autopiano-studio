@@ -426,6 +426,18 @@ class LibraryIndexTests(unittest.TestCase):
         self.assertAlmostEqual(info.bpm, eng.ms_to_bpm(115, 16), places=2)
         self.assertEqual(info.beat_div, 16)
 
+    def test_a_tempo_change_at_the_start_sets_the_library_bpm_and_length(self) -> None:
+        storage.write_song(self.tmp / "Marked Start.txt", storage.SongData(
+            sheet="a b c d", delay_ms=141, bpm=212.0, beat_div=8, mode="ms",
+            extras={"marks": "t@0=106"}))
+        self.idx.refresh()
+        info = self.idx.get("Marked Start")
+        self.assertAlmostEqual(info.bpm, 106.0, places=2)
+        st = eng.PlaySettings(delay_ms=141, humanize_on=False, strum_on=False, fatigue_on=False,
+                              tempo_changes=((0, eng.bpm_to_ms(106, 8)),))
+        expected = eng.estimate_duration_s(eng.parse_sheet("a b c d"), st)
+        self.assertAlmostEqual(info.duration_s, expected, places=1)
+
     def test_unreadable_file_is_reported_not_fatal(self) -> None:
         self.idx.refresh()
         with mock.patch("library.read_info", side_effect=OSError("denied")):

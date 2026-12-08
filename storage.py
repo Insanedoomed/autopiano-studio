@@ -143,6 +143,14 @@ class SongData:
         return mark_mod.rescale(mark_mod.from_extras(self.extras), own,
                                 self.display_division())
 
+    def start_bpm(self) -> float:
+        """The BPM the first step plays at: a tempo change at offset 0 beats the base pair."""
+        bpm, _div = self.display_tempo()
+        for m in self.display_marks():
+            if m.kind == mark_mod.TEMPO and m.offset == 0:
+                return m.bpm
+        return bpm
+
     def tempo_note(self) -> str:
         """A short note when this file's tempo had to be re-read for display ("" if not)."""
         bpm, div = self.display_tempo()

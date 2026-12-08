@@ -660,12 +660,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self.stat_chords.set_value("0")
             self.stat_duration.set_value("0s")
             self.space_note.setVisible(False)
+            self.speed_note.setVisible(False)
+            self.start_note.setVisible(False)
             if self._engine.state == STOPPED:          # a live run owns the labels while it plays
                 self.refresh_song_stats("", self._settings_from_ui())
             return
         if self._engine.state != STOPPED:
             return                                # the live countdown owns the label while playing
         st = self._settings_from_ui()
+        self._update_start_note(st)
         parsed = parse_sheet(text, st.dash_is_rest, st.space_is_separator)
         plan = build_plan(parsed, st)
         self._explain_space_reading(text, st, plan)
@@ -673,10 +676,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.stat_notes.set_value(str(stats.notes))
         self.stat_chords.set_value(str(stats.chords))
         secs = plan.duration_s(st)
-        self.stat_duration.set_value(self._fmt_duration(secs))
-        if self._match_target is not None:            # the match is the whole sheet, whatever the loop
+        whole = secs
+        if st.loop_start_pct > 0.0 or st.loop_end_pct < 100.0:
             full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)
             whole = build_plan(parsed, full).duration_s(full)
+            self.stat_duration.set_value(f"{self._fmt_duration(secs)} of {self._fmt_duration(whole)}")
+        else:
+            self.stat_duration.set_value(self._fmt_duration(secs))
+        self._update_speed_note(st, whole)
+        if self._match_target is not None:            # the match is the whole sheet, whatever the loop
             if abs(whole - self._match_target) > max(1.0, self._match_target * 0.01):
                 self._set_diag(f"Match length was {self._fmt_duration(self._match_target)}; these "
                                f"settings play {self._fmt_duration(whole)} - type the length again.")
@@ -686,6 +694,38 @@ class MainWindow(Phase3Mixin, QMainWindow):
     def _fmt_duration(seconds: float) -> str:
         s = int(round(seconds))
         return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
+
+    def _update_start_note(self, st: PlaySettings) -> None:
+        """Say when step 0 starts at a different BPM than Target BPM (a tempo change at 0)."""
+        base = ms_to_bpm(max(1, st.delay_ms), int(self.div_combo.currentText()))
+        for m in getattr(self, "_marks", ()):
+            if m.kind == mark_mod.TEMPO and m.offset == 0:
+                show = abs(m.bpm - base) >= 0.05
+                if show:
+                    self.start_note.setText(f"Starts at {m.bpm:g} BPM: the tempo change at the "
+                                            "first step overrides Target BPM.")
+                self.start_note.setVisible(show)
+                return
+        self.start_note.setVisible(False)
+
+    def _update_speed_note(self, st: PlaySettings, secs: float) -> None:
+        """Say what the Speed slider does to the tempo and the length (hidden at 1.0x)."""
+        if abs(st.speed - 1.0) < 1e-6:
+            self.speed_note.setVisible(False)
+            return
+        div = int(self.div_combo.currentText())
+        start_delay = st.delay_ms
+        for offset, ms in st.tempo_changes:      # the first step may come from a tempo change
+            if offset == 0:
+                start_delay = ms
+                break
+        base = ms_to_bpm(max(1, start_delay), div)
+        played = ms_to_bpm(max(1, eng.effective_delay_ms(start_delay, st.speed, st.sustain)), div)
+        self.speed_note.setText(f"1.0x: {base:.0f} BPM. At {st.speed:g}x: about {played:.0f} BPM "
+                                f"and {self._fmt_duration(secs)}.")
+        self.speed_note.setToolTip("The song's own tempo and length are for 1.0x; \"Match length\" "
+                                   "fits the whole sheet at the current speed.")
+        self.speed_note.setVisible(True)
 
     def _on_tab_change(self, index: int) -> None:
         old = getattr(self, "_tab_index", index)
@@ -1907,6 +1947,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._set_mode("ms")
         if song.speed is not None:
             self.speed_slider.setValue(int(round(song.speed * 10)))
+        else:
+            # A V1 file has no speed: play it at 1.0x, not at the speed left on from another song.
+            self.speed_slider.setValue(10)
         if song.transpose is not None:
             self.trans_combo.setCurrentIndex(song.transpose + 3)
         if song.humanize is not None:

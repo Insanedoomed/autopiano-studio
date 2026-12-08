@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 import feel
+import marks as mark_mod
 import storage
 from engine import PlaySettings, estimate_duration_s, format_clock, parse_sheet, sheet_stats
 
@@ -68,13 +69,16 @@ def read_info(path: Path) -> tuple[SongInfo, frozenset[int]]:
     """Read one song file into a :class:`SongInfo` plus its shingle set."""
     song = storage.read_song(path)
     delay = max(1, int(song.resolved_delay() or song.delay_ms or DEFAULT_DELAY_MS))
-    bpm, beat_div = song.display_tempo()        # a wrong division reads a step rate, not a tempo
+    beat_div = song.display_division()          # a wrong division reads a step rate, not a tempo
+    bpm = song.start_bpm()                      # a tempo change at the start is the real start
     spaces = bool(song.space_is_separator)
     parsed = parse_sheet(song.sheet, space_is_separator=spaces)
     stats = sheet_stats(parsed.events)
     st = PlaySettings(delay_ms=delay, tempo_exact=song.exact_tempo, humanize_on=False,
                       strum_on=False, fatigue_on=False, space_is_separator=spaces,
-                      swing=feel.swing_percent(song.extras.get("swing", 0)) / 100.0).normalized()
+                      swing=feel.swing_percent(song.extras.get("swing", 0)) / 100.0,
+                      tempo_changes=mark_mod.tempo_changes_for(song.display_marks(),
+                                                              beat_div)).normalized()
     stat = path.stat()
     info = SongInfo(path.stem, path.name, (song.category or "General").strip() or "General", delay,
                     float(bpm), beat_div, stats.notes, stats.chords, estimate_duration_s(parsed, st),

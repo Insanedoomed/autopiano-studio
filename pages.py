@@ -490,6 +490,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
                         "Press Enter to fit the BPM to a printed length."), 4, 0)
     grid.setColumnStretch(0, 1)
     tempo.add(grid)
+    win.start_note = _label("", "hint")
+    win.start_note.setWordWrap(True)
+    win.start_note.setVisible(False)             # a tempo change at step 0 overrides Target BPM
+    tempo.add(win.start_note)
     # Tempo changes belong beside the BPM they change, not three cards down in
     # Studio: set the cursor, set the BPM for that section, add it.
     tempo.add(_label("Tempo changes", "rowtitle"))
@@ -562,6 +566,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.speed_slider.valueChanged.connect(win._on_speed)
     sp.addWidget(win.speed_slider, 1)
     tempo.add(sp)
+    win.speed_note = _label("", "hint")
+    win.speed_note.setWordWrap(True)
+    win.speed_note.setVisible(False)             # says what the Speed slider does to tempo / length
+    tempo.add(win.speed_note)
     col.addWidget(tempo)
 
     loop = _remember(win, Card("Loop range", icon="repeat", collapsible=True, key="loop"))

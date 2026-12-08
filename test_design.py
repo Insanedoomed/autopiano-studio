@@ -1149,6 +1149,22 @@ class WindowV1CompatibilityTests(WindowTestCase):
         self.assertNotEqual(win.stat_notes.value_text(), "0")
         self.assertEqual(target.read_bytes(), before)           # stats / theme / layout never write songs
 
+    def test_a_legacy_song_does_not_inherit_the_last_song_s_speed(self) -> None:
+        win = self.make()
+        win.speed_slider.setValue(20)                          # 2.0x left on from another song
+        (self.tmp / "Legacy Speed.txt").write_bytes(
+            b"150\r\nGeneral\r\nNone\r\n---MUSIC---\r\na b c d")
+        win._load_name("Legacy Speed")
+        self.pump()
+        self.assertEqual(win.speed_slider.value(), 10)
+        self.assertTrue(win.speed_note.isHidden())
+        storage.write_song(self.tmp / "Fast Saved.txt", storage.SongData(
+            sheet="a b c d", delay_ms=150, bpm=100.0, beat_div=4, mode="ms", speed=2.0))
+        win._load_name("Fast Saved")
+        self.pump()
+        self.assertEqual(win.speed_slider.value(), 20)          # its own saved speed is kept
+        self.assertFalse(win.speed_note.isHidden())
+
     def test_save_and_update_write_the_song_file(self) -> None:
         win = self.make()
         win.editor.setPlainText("[ceg] d e")
@@ -1263,6 +1279,51 @@ class WindowV1CompatibilityTests(WindowTestCase):
         self.assertAlmostEqual(played, 60.0, delta=1.0)
         self.assertIn("Match length", win.diag.text())
 
+    def test_speed_above_one_says_the_played_tempo_and_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d " * 20)
+        win._recalc_stats()
+        self.assertTrue(win.speed_note.isHidden())
+        win.speed_slider.setValue(20)                        # 2.0x
+        self.pump()
+        self.assertFalse(win.speed_note.isHidden())
+        st = win._settings_from_ui()
+        bpm = eng.ms_to_bpm(eng.effective_delay_ms(st.delay_ms, st.speed, st.sustain),
+                            int(win.div_combo.currentText()))
+        self.assertIn("2x", win.speed_note.text())
+        self.assertIn(f"{bpm:.0f} BPM", win.speed_note.text())
+        win.speed_slider.setValue(10)                        # back to 1.0x
+        self.pump()
+        self.assertTrue(win.speed_note.isHidden())
+
+    def test_a_tempo_change_at_the_start_is_not_hidden_by_target_bpm(self) -> None:
+        win = self.make()
+        self.assertTrue(win.start_note.isHidden())
+        storage.write_song(self.tmp / "Marked Start.txt", storage.SongData(
+            sheet="a b c d", delay_ms=141, bpm=212.0, beat_div=8, mode="ms",
+            extras={"marks": "t@0=106"}))
+        win._load_name("Marked Start")
+        self.pump()
+        self.assertFalse(win.start_note.isHidden())
+        self.assertIn("Starts at 106 BPM", win.start_note.text())
+        self.assertIn("Target BPM", win.start_note.text())
+
+    def test_the_speed_note_uses_a_tempo_change_at_the_start(self) -> None:
+        win = self.make()
+        storage.write_song(self.tmp / "Marked Start.txt", storage.SongData(
+            sheet="a b c d", delay_ms=141, bpm=212.0, beat_div=8, mode="ms",
+            extras={"marks": "t@0=106"}))
+        win._load_name("Marked Start")
+        win.speed_slider.setValue(20)                        # 2.0x
+        self.pump()
+        note = win.speed_note.text()
+        self.assertIn("106", note)
+        self.assertNotIn("423", note)                        # the base 212 x2, not the mark 106 x2
+        st = win._settings_from_ui()
+        played = eng.ms_to_bpm(eng.effective_delay_ms(eng.bpm_to_ms(106, 8), st.speed, st.sustain),
+                               int(win.div_combo.currentText()))
+        self.assertIn(f"{played:.0f} BPM", note)
+
     def test_pasting_a_site_copy_reads_its_spaces_as_gaps(self) -> None:
         win = self.make()
         win.mode_seg.setCurrentIndex(1)
@@ -1305,6 +1366,16 @@ class WindowV1CompatibilityTests(WindowTestCase):
         win.editor.setPlainText("a b c d " * 40 + "[ cg ]")
         win._on_paste(False)                                 # a snippet, not a whole sheet
         self.assertFalse(win.space_check.isChecked())
+
+    def test_a_partial_loop_still_shows_the_whole_song_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d " * 20)
+        win._recalc_stats()
+        full = win.stat_duration.value_text()
+        win.loop_end.setValue(50)
+        self.pump()
+        self.assertTrue(win.stat_duration.value_text().endswith(full))
+        self.assertIn(" of ", win.stat_duration.value_text())
 
     def test_match_length_fits_the_whole_sheet_under_a_loop(self) -> None:
         win = self.make()
