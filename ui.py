@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
 import app_install
 import categories as cat
 import engine as eng
+import feel
 import focus_guard
 import game_profiles
 import history
@@ -142,12 +143,17 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._tab_saved_marks: dict[int, str] = {}  # each tab's saved marks line
         self._tab_loaded: dict[int, tuple[str, str]] = {}  # each tab's (file name, category)
         self._tab_names: dict[int, str] = {}        # each tab's title field
+        self._tab_swing: dict[int, int] = {}        # each tab's swing percent
+        self._tab_saved_swing: dict[int, int] = {}  # swing that is already saved per tab
+        self._tab_tempo: dict[int, tuple[float, int, str]] = {}       # BPM/delay/mode per tab
+        self._tab_saved_tempo: dict[int, tuple[float, int, str]] = {}  # saved BPM/delay/mode per tab
         self._mark_texts: dict[int, OrderedDict[str, list]] = {}  # recent text states, for undo/redo
         self._match_target: float | None = None  # length typed into Match length, until tempo changes
         self._loaded_category = "General"
         self._library = lib.LibraryIndex(self._folder)
         self._lib_state = lib.LibraryState.load(self._folder)
         self._play_offset = 0                  # editor offset of the text the engine is playing
+        self._taps: list[float] = []           # Ctrl+T timestamps for tap tempo
         self._clock = PlaybackClock()
         self._plan: eng.Plan | None = None
         self._play_info: PlayInfo | None = None
@@ -336,9 +342,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.subtitle.setVisible(bool(text))
 
     def _settings_from_ui(self) -> PlaySettings:
+        swing = (self.swing_spin.value() / 100.0
+                 if self._mode == "ms" and hasattr(self, "swing_spin") else 0.0)
         return PlaySettings(
             delay_ms=self.delay_spin.value(),
             tempo_exact=self._mode == "bpm",        # BPM mode plays the exact tempo you typed
+            swing=swing,
             speed=self.speed_slider.value() / 10.0,
             humanize_on=self.human_check.isChecked(),
             humanize_ms=self.human_spin.value(),
@@ -391,11 +400,19 @@ class MainWindow(Phase3Mixin, QMainWindow):
         finally:
             widget.blockSignals(False)
 
+    def _on_swing_changed(self, value: int) -> None:
+        """Swing is per track: remember the spinner's value for this tab and refresh stats."""
+        self._tab_swing[self._tab_index] = int(value)
+        self._recalc_stats()
+
     def _on_tempo_edit(self, source: str) -> None:
         if source == "bpm" and self._mode != "bpm":
             self._set_mode("bpm")            # typing the BPM is asking for the exact BPM
             return
         self._sync_tempo(source)
+
+    def _tempo_state(self) -> tuple[float, int, str]:
+        return (self.bpm_spin.value(), self.delay_spin.value(), self._mode)
 
     def _sync_tempo(self, source: str) -> None:
         """Keep delay (ms), BPM and division consistent (BPM is the truth in BPM mode)."""
@@ -404,19 +421,60 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._block(self.delay_spin, bpm_to_ms(self.bpm_spin.value(), div))
         else:
             self._block(self.bpm_spin, round(ms_to_bpm(self.delay_spin.value(), div), 2))
+        self._tab_tempo[self._tab_index] = self._tempo_state()
         self.update_metronome()
         self._recalc_stats()
         self._push_hud_context()
         self._sync_tempo_here()          # the base BPM is what a spot before the first mark uses
 
+    def _restore_tempo(self, state: tuple[float, int, str]) -> None:
+        """Put a tab's own BPM/delay/mode back without normalising the saved values."""
+        bpm, delay, mode = state
+        self._mode = mode
+        self.mode_seg.set_current_silent(1 if mode == "bpm" else 0)
+        self.delay_spin.setEnabled(mode == "ms")
+        self.bpm_spin.setEnabled(True)
+        if hasattr(self, "swing_spin"):
+            self.swing_spin.setEnabled(mode == "ms")
+        self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(bpm))
+        self._silent(self.delay_spin, lambda: self.delay_spin.setValue(delay))
+        self._tab_tempo[self._tab_index] = self._tempo_state()
+        self.update_metronome()
+        self._recalc_stats()
+        self._push_hud_context()
+        self._sync_tempo_here()
+
     def _toggle_mode(self) -> None:
         self._set_mode("bpm" if self._mode == "ms" else "ms")
+
+    def tap_target_bpm(self) -> None:
+        """Ctrl+T: tap the beat; the median of up to eight taps sets Target BPM."""
+        if self.stack.currentIndex() != 0:      # the shortcut belongs to the Play page
+            return
+        now = time.monotonic()
+        if self._taps and now - self._taps[-1] > feel.MAX_GAP_S:
+            self._taps.clear()                    # a long pause starts a new attempt
+        self._taps.append(now)
+        self._taps = self._taps[-feel.MAX_TAPS:]
+        bpm = feel.tap_tempo(self._taps)
+        if bpm is None:
+            self._set_diag("Tap again to set the BPM (Ctrl+T or the Tap button).")
+            return
+        self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(bpm))
+        if self._mode != "bpm":
+            self._set_mode("bpm")                 # the detected tempo is a BPM, not a delay
+        else:
+            self._sync_tempo("tap")
+        self._set_diag(f"Tap tempo: {bpm:g} BPM from {len(self._taps)} taps")
 
     def _set_mode(self, mode: str) -> None:
         self._mode = mode
         self.mode_seg.set_current_silent(1 if mode == "bpm" else 0)
         self.delay_spin.setEnabled(mode == "ms")
         self.bpm_spin.setEnabled(True)           # a typed BPM switches the mode itself
+        swing = getattr(self, "swing_spin", None)
+        if swing is not None:
+            swing.setEnabled(mode == "ms")        # BPM mode keeps the even grid
         self._sync_tempo("mode")
 
     def _on_speed(self, value: int) -> None:
@@ -617,6 +675,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._tab_saved_marks[old] = getattr(self, "_saved_marks", "")
             self._tab_loaded[old] = (self._loaded_filename, self._loaded_category)
             self._tab_names[old] = self.song_name.text()
+            if hasattr(self, "swing_spin"):
+                self._tab_swing[old] = self.swing_spin.value()
+            if hasattr(self, "bpm_spin"):
+                self._tab_tempo[old] = self._tempo_state()
             self.song_name.setText(self._tab_names.get(index, "New Track"))
         self._tab_index = index
         if hasattr(self, "_marks"):
@@ -624,6 +686,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._saved_marks = self._tab_saved_marks.get(index, "")
         self._loaded_filename, self._loaded_category = self._tab_loaded.get(
             index, ("", cat.DEFAULT_CATEGORY))
+        if hasattr(self, "swing_spin"):
+            self._silent(self.swing_spin, lambda: self.swing_spin.setValue(
+                self._tab_swing.get(index, 0)))
+        if hasattr(self, "bpm_spin"):
+            state = self._tab_tempo.get(index)
+            if state is None:
+                state = self._tempo_state()       # a fresh tab starts from what is shown now
+                self._tab_tempo[index] = state
+            self._restore_tempo(state)
         if hasattr(self, "current_song"):
             self.current_song.setText(Path(self._loaded_filename).stem
                                       if self._loaded_filename else "No File Loaded")
@@ -679,6 +750,23 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         self._play_queue_now()
 
+    def _song_play_settings(self, song: storage.SongData, base: PlaySettings) -> PlaySettings:
+        """Apply a song header's timing to a base snapshot (queue, setlist and probes)."""
+        return replace(
+            base,
+            delay_ms=song.resolved_delay() or base.delay_ms,
+            tempo_exact=song.exact_tempo,        # a legacy/ms file keeps the AHK delay it was tuned with
+            speed=song.speed if song.speed is not None else base.speed,
+            transpose_octaves=song.transpose if song.transpose is not None else base.transpose_octaves,
+            humanize_ms=song.humanize if song.humanize is not None else base.humanize_ms,
+            strum_ms=song.strum if song.strum is not None else base.strum_ms,
+            space_is_separator=(song.space_is_separator if song.space_is_separator is not None
+                                else base.space_is_separator),
+            swing=feel.swing_percent(song.extras.get("swing", 0)) / 100.0,
+            tempo_changes=mark_mod.tempo_changes_for(mark_mod.from_extras(song.extras),
+                                                      int(self.div_combo.currentText())),
+        ).normalized()
+
     def _play_queue_now(self) -> None:
         """The queue's own start (the wrapper ran the count-in)."""
         if self._engine.state != STOPPED:
@@ -695,19 +783,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             except OSError:
                 self._set_diag(f"Skipped missing track '{name}'.")
                 continue
-            st = replace(
-                base,
-                delay_ms=song.resolved_delay() or base.delay_ms,
-                tempo_exact=song.exact_tempo,        # a legacy/ms file keeps the AHK delay it was tuned with
-                speed=song.speed if song.speed is not None else base.speed,
-                transpose_octaves=song.transpose if song.transpose is not None else base.transpose_octaves,
-                humanize_ms=song.humanize if song.humanize is not None else base.humanize_ms,
-                strum_ms=song.strum if song.strum is not None else base.strum_ms,
-                space_is_separator=(song.space_is_separator if song.space_is_separator is not None
-                                    else base.space_is_separator),
-                tempo_changes=mark_mod.tempo_changes_for(mark_mod.from_extras(song.extras),
-                                                          int(self.div_combo.currentText())),
-            ).normalized()
+            st = self._song_play_settings(song, base)
             jobs.append(Job(name, song.sheet, st, from_editor=False))
         if not jobs:
             return
@@ -1188,6 +1264,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
         """Record the marks and file that belong to the current saved/loaded song and tab."""
         self._saved_marks = mark_mod.encode(getattr(self, "_marks", ()))
         self._tab_saved_marks[self._tab_index] = self._saved_marks
+        if hasattr(self, "swing_spin"):
+            self._tab_saved_swing[self._tab_index] = self.swing_spin.value()
+        self._tab_tempo[self._tab_index] = self._tempo_state()
+        self._tab_saved_tempo[self._tab_index] = self._tempo_state()
         self._remember_tab_file()
         self._remember_marks(self.editor.toPlainText())
 
@@ -1216,11 +1296,16 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return True
         if saved_space != ed.space_is_separator:
             return True
+        if self._tab_swing.get(index, 0) != self._tab_saved_swing.get(index, 0):
+            return True
+        saved_tempo = self._tab_saved_tempo.get(index)
+        if saved_tempo is not None and self._tab_tempo.get(index) != saved_tempo:
+            return True
         return (mark_mod.encode(self._tab_marks.get(index, ()))
                 != self._tab_saved_marks.get(index, ""))
 
     def _is_dirty(self) -> bool:
-        """True when any track has text, a reading or marks that are not saved."""
+        """True when any track has changes that are not saved."""
         return any(self._tab_is_dirty(i) for i in range(len(getattr(self, "editors", ()))))
 
     def _confirm_discard(self, action: str = "continue") -> bool:
@@ -1254,25 +1339,6 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 return False
         return True
 
-    def _confirm_discard(self, action: str = "continue") -> bool:
-        """Ask before throwing away unsaved text. Headless runs never stop to ask."""
-        if not self._interactive or not self._is_dirty():
-            return True
-        box = QMessageBox(self)
-        box.setWindowTitle("Unsaved changes")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText("This sheet has changes that are not saved.")
-        box.setInformativeText(f"Do you want to save them before you {action}?")
-        box.setStandardButtons(QMessageBox.StandardButton.Save
-                               | QMessageBox.StandardButton.Discard
-                               | QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Save)
-        choice = box.exec()
-        if choice == QMessageBox.StandardButton.Save:
-            self._save()
-            return not self._is_dirty()      # a cancelled name dialog keeps the sheet
-        return choice == QMessageBox.StandardButton.Discard
-
     def _new_song(self) -> bool:
         """Empty editor for a new song (asking before dropping unsaved text)."""
         text = self.editor.toPlainText()
@@ -1296,8 +1362,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._saved_marks = ""
         self._tab_saved_marks[self._tab_index] = ""
         self._tab_loaded[self._tab_index] = ("", cat.DEFAULT_CATEGORY)
+        if hasattr(self, "swing_spin"):
+            self._silent(self.swing_spin, lambda: self.swing_spin.setValue(0))
+            self._tab_swing[self._tab_index] = 0
+            self._tab_saved_swing[self._tab_index] = 0
         self._refresh_marks()
         self._set_mode("ms")
+        self._tab_tempo[self._tab_index] = self._tempo_state()
+        self._tab_saved_tempo[self._tab_index] = self._tempo_state()
         self._recalc_stats()
         self._set_diag("New song: type or paste a sheet, then Save")
         return True
@@ -2095,6 +2167,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.format_btn.clicked.connect(self._format_steps)
         self.find_btn.clicked.connect(self._open_find)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._open_find)
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self.tap_target_bpm)
         bar = self.find_bar
         bar.changed.connect(self._on_find_changed)
         bar.findNext.connect(lambda: self._find_step(True))

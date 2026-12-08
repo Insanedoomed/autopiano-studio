@@ -31,6 +31,12 @@
 * **Marks stay on their note, and unsaved marks are never lost silently.** Typing or deleting text
   before a tempo change or bookmark moves it with the note, and adding, retuning or removing a mark
   asks to save before the song is closed or another one is opened.
+* **Tap tempo.** Press *Tap* beside Target BPM (or Ctrl+T) to the beat; the median of up to eight
+  taps sets the BPM after the second tap, and a pause over two seconds starts a new attempt.
+* **Swing.** A 0-60 % control in the Tempo card lengthens the first step of every pair and shortens
+  the second, keeping the pair's total length where the 25 ms engine floor allows. It applies in
+  ms mode only, is saved in the song's `swing:` header (ignored by V1), and leaves a 0 % song
+  byte-identical to before.
 * The player path - parsing, timing, input, safety, saving and the song format - is unchanged from
   V1.3.6. This build is V1.4 for testing; it is not released yet.
 

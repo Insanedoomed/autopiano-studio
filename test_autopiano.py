@@ -76,6 +76,40 @@ class TempoTests(unittest.TestCase):
         self.assertAlmostEqual(plan.exact_period_s(0, st), 0.400, places=6)   # 150 BPM, a step per beat
         self.assertAlmostEqual(plan.duration_s(st), 3.200, places=6)
 
+    def test_swing_delays_every_second_step_and_keeps_the_pair_length(self) -> None:
+        st = E.PlaySettings(delay_ms=120, swing=0.25, strum_on=False, humanize_on=False,
+                            fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("cdef"), st)
+        self.assertEqual(plan.step_delay_ms, (150, 90, 150, 90))
+        self.assertAlmostEqual(plan.duration_s(st), 0.620, places=6)   # 0.48 + four 35 ms holds
+
+    def test_zero_swing_is_the_unchanged_plan(self) -> None:
+        st = E.PlaySettings(delay_ms=120, swing=0.0, strum_on=False, humanize_on=False,
+                            fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("cdef"), st)
+        self.assertEqual(plan.step_delay_ms, ())
+
+    def test_bpm_mode_keeps_the_exact_grid_even_with_swing(self) -> None:
+        st = E.PlaySettings(delay_ms=120, swing=0.25, tempo_exact=True, strum_on=False,
+                            humanize_on=False, fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("cdef"), st)
+        self.assertEqual(plan.step_delay_ms, (120, 120, 120, 120))
+
+    def test_swing_never_goes_below_the_engine_minimum_delay(self) -> None:
+        st = E.PlaySettings(delay_ms=50, swing=0.6, strum_on=False, humanize_on=False,
+                            fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("cdef"), st)
+        self.assertEqual(plan.step_delay_ms, (80, 25, 80, 25))   # 20 ms would be raised by the player
+        self.assertAlmostEqual(plan.duration_s(st), 0.350, places=6)
+
+    def test_duration_counts_the_floor_at_speed_and_swing(self) -> None:
+        st = E.PlaySettings(delay_ms=50, swing=0.6, speed=3.0, strum_on=False,
+                            humanize_on=False, fatigue_on=False)
+        plan = E.build_plan(E.parse_sheet("cdef"), st)
+        self.assertEqual([round(plan.delay_at(i, st) * 1000) for i in range(4)],
+                         [27, 25, 27, 25])
+        self.assertAlmostEqual(plan.duration_s(st), 0.244, places=6)   # 104 ms delays + 140 ms holds
+
 
 class LayoutTests(unittest.TestCase):
     def test_layout(self) -> None:

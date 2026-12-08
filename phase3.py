@@ -21,6 +21,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 import engine as eng
+import feel
 import focus_guard as fguard
 import game_profiles
 import hotkey_ui
@@ -580,6 +581,9 @@ class Phase3Mixin:
                            toggles)
         name = found.name if found is not None and not found.builtin else None
         extras = prof.to_extras({}, name, toggles)
+        swing = getattr(self, "swing_spin", None)
+        if swing is not None and swing.value() > 0:
+            extras["swing"] = f"{swing.value():g}"
         return mark_mod.to_extras(extras, self._marks)
 
     def apply_song_extras(self, song: "SongData") -> None:
@@ -587,6 +591,12 @@ class Phase3Mixin:
         self._marks = mark_mod.normalize(mark_mod.from_extras(song.extras),
                                           len(self.editor.toPlainText()))
         self._refresh_marks()
+        swing = getattr(self, "swing_spin", None)
+        if swing is not None:
+            value = round(feel.swing_percent(song.extras.get("swing", 0)))
+            self._silent(swing, lambda: swing.setValue(value))
+            swing.setEnabled(self._mode == "ms")
+            self._tab_swing[self._tab_index] = value
         name, toggles = prof.from_extras(song.extras)
         if toggles is not None:
             for check, on in zip(self._humanize_toggles(), toggles):

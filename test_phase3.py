@@ -223,6 +223,78 @@ class WindowPhase3Tests(base.WindowTestCase):
         self.assertFalse(win.tempo_empty.isHidden())
         self.assertTrue(win.tempo_edit_box.isHidden())
 
+    def test_tap_tempo_sets_the_target_bpm_after_the_second_tap(self) -> None:
+        from unittest import mock
+        win = self.make()
+        self.assertEqual(win._mode, "ms")
+        with mock.patch("ui.time.monotonic", side_effect=[10.0, 10.5]):
+            win.tap_target_bpm()
+            self.assertEqual(win._mode, "ms")              # one tap does not change the tempo
+            self.assertIn("Tap again", win.diag.text())
+            win.tap_target_bpm()
+        self.assertAlmostEqual(win.bpm_spin.value(), 120.0)
+        self.assertEqual(win._mode, "bpm")
+
+    def test_tap_tempo_is_counted_as_unsaved_work(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win._load_name("Demo Ode")
+        self.assertFalse(win._is_dirty())
+        with mock.patch("ui.time.monotonic", side_effect=[1.0, 1.5]):
+            win.tap_target_bpm()
+            win.tap_target_bpm()
+        self.assertTrue(win._is_dirty())                    # a tapped BPM can no longer be lost silently
+
+    def test_swing_is_saved_restored_and_only_used_in_ms_mode(self) -> None:
+        win = self.make()
+        win.swing_spin.setValue(25)
+        self.assertAlmostEqual(win._settings_from_ui().swing, 0.25)
+        self.assertEqual(win.song_extras()["swing"], "25")
+        win._set_mode("bpm")
+        self.assertAlmostEqual(win._settings_from_ui().swing, 0.0)
+        self.assertFalse(win.swing_spin.isEnabled())
+        win._set_mode("ms")
+        win.apply_song_extras(storage.SongData(sheet=win.editor.toPlainText(),
+                                               extras={"swing": "40"}))
+        self.assertEqual(win.swing_spin.value(), 40)
+        self.assertAlmostEqual(win._settings_from_ui().swing, 0.4)
+        win.apply_song_extras(storage.SongData(sheet=win.editor.toPlainText(), extras={}))
+        self.assertEqual(win.swing_spin.value(), 0)         # a legacy song is straight
+
+    def test_a_queued_song_uses_its_own_swing(self) -> None:
+        win = self.make()
+        base = win._settings_from_ui()
+        swung = storage.SongData(sheet="c d e", delay_ms=120, extras={"swing": "25"})
+        straight = storage.SongData(sheet="c d e", delay_ms=120, extras={})
+        self.assertAlmostEqual(win._song_play_settings(swung, base).swing, 0.25)
+        self.assertEqual(win._song_play_settings(straight, base).swing, 0.0)
+
+    def test_each_track_keeps_its_own_bpm_and_delay(self) -> None:
+        win = self.make()
+        win._load_name("Demo Arpeggio")
+        first = (win.bpm_spin.value(), win.delay_spin.value(), win._mode)
+        win.tabs.setCurrentIndex(1)
+        win._load_name("Demo Ode")
+        second = (win.bpm_spin.value(), win.delay_spin.value(), win._mode)
+        self.assertNotEqual(first, second)
+        win.tabs.setCurrentIndex(0)
+        self.assertEqual((win.bpm_spin.value(), win.delay_spin.value(), win._mode), first)
+        self.assertFalse(win._is_dirty())
+
+    def test_swing_follows_its_track_and_counts_as_unsaved(self) -> None:
+        win = self.make()
+        win._load_name("Demo Ode")
+        self.assertFalse(win._is_dirty())
+        win.swing_spin.setValue(25)
+        self.assertTrue(win._is_dirty())                 # a new swing can no longer be lost silently
+        win._mark_saved()
+        self.assertFalse(win._is_dirty())
+        win.tabs.setCurrentIndex(1)
+        self.assertEqual(win.swing_spin.value(), 0)       # Track 2 starts straight
+        win.swing_spin.setValue(10)
+        win.tabs.setCurrentIndex(0)
+        self.assertEqual(win.swing_spin.value(), 25)      # Track 1 kept its own value
+
     def test_mark_edits_make_the_song_dirty(self) -> None:
         win = self.make()
         win._load_name("Demo Ode")

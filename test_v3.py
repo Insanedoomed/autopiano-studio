@@ -854,6 +854,21 @@ class UnsavedWorkTests(WindowCase):
         self.assertTrue((self.tmp / "Prompted Song.txt").exists())
         self.assertFalse(win._is_dirty())
 
+    def test_closing_saves_a_dirty_inactive_track(self) -> None:
+        win = self.make()
+        win._interactive = True
+        self.addCleanup(setattr, win, "_interactive", False)
+        win._load_name("Demo Waltz")
+        win.tabs.setCurrentIndex(1)
+        win.song_name.setText("Inactive Song")
+        win.editor.setPlainText("i n a c t i v e")
+        win.tabs.setCurrentIndex(0)                     # the dirty tab is not the one on screen
+        with mock.patch.object(self.U.QMessageBox, "exec",
+                               return_value=QMessageBox.StandardButton.Save):
+            self.assertTrue(win._confirm_discard("close"))
+        self.assertTrue((self.tmp / "Inactive Song.txt").exists())
+        self.assertFalse(win._is_dirty())
+
     def test_library_load_asks_before_discarding_unsaved_text(self) -> None:
         win = self.make()
         win._interactive = True

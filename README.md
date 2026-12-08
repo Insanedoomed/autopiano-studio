@@ -222,6 +222,10 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
   Add a tempo change at the text cursor from the Tempo card (or the sheet's right-click menu), then
   jump to it, retune it, or remove it from the same card; named bookmarks are in the Play drawer's
   **Bookmarks** card.
+* **Tap tempo and swing:** press **Tap** beside Target BPM (or Ctrl+T) to the beat; the median of up
+  to eight taps sets the BPM after the second. **Swing** (0-60 %) lengthens the first step of every
+  pair and shortens the second in ms mode, so a straight sheet can groove; BPM mode stays exact.
+  The swing amount is saved in the song's `swing:` header, which V1 ignores.
 * **Humanize profiles** save the current humanize/strum values under a name
   (`autopiano_profiles.json`); a song's `profile:` line restores them.
 * **Song analysis:** difficulty (0-100), peak notes/second, key range and estimated key.

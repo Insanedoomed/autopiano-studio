@@ -34,7 +34,7 @@ import re
 import sys
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Protocol, Sequence
 
 from PySide6.QtCore import QObject, Signal
@@ -412,6 +412,9 @@ class PlaySettings:
     #: BPM mode: a step lasts exactly one division of the beat (the key hold is not added and
     #: Humanize / Fatigue are skipped, so the grid is metronomic).
     tempo_exact: bool = False
+    #: Swing fraction (0..0.6) for ms mode: the first step of each pair waits longer and the
+    #: second starts sooner. BPM mode ignores it because the exact grid is the point there.
+    swing: float = 0.0
     #: How long a key is held before it is released. Typing a key needs the 35 ms hold; Preview
     #: plays a synth, so it uses 0 and a step is exactly the delay the tempo controls show.
     key_hold_ms: int = KEY_HOLD_MS
@@ -430,6 +433,7 @@ class PlaySettings:
             loop_end_pct=min(100.0, max(0.0, float(self.loop_end_pct))),
             tempo_changes=tuple(sorted((max(0, int(o)), max(1, int(d))) for o, d in self.tempo_changes)),
             tempo_exact=bool(self.tempo_exact),
+            swing=min(0.6, max(0.0, float(self.swing))),
             key_hold_ms=max(0, min(200, int(self.key_hold_ms))),
         )
 
@@ -479,13 +483,15 @@ class Plan:
     cleaned: str                       # cleaned + transformed text (scrubber source)
     total_steps: int                   # steps in the whole sheet
     first_step: int                    # index of steps[0] in the whole sheet
-    step_delay_ms: tuple[int, ...] = ()    # per-step base delay when the song has tempo changes
+    step_delay_ms: tuple[int, ...] = ()    # per-step base delay (tempo changes and/or swing)
     delay_suffix_ms: tuple[int, ...] = ()  # delay_suffix_ms[i] = sum(step_delay_ms[i:]); len n + 1
     #: BPM mode: suffix sums of the time steps ``i..end`` need above their delay (len n + 1).
     exact_extra_suffix_s: tuple[float, ...] = ()
+    _delay_cache_key: tuple[float, bool] | None = field(default=None, repr=False)
+    _delay_cache_s: tuple[float, ...] = field(default=(), repr=False)
 
     def delay_at(self, i: int, st: PlaySettings, speed: float | None = None) -> float:
-        """Delay after step ``i``: the global delay, or that step's tempo-change delay."""
+        """Delay after step ``i``: the global delay, or that step's own base delay."""
         if not self.step_delay_ms:
             return self.delay_s(st, speed)
         d = effective_delay_ms(self.step_delay_ms[i], st.speed if speed is None else speed, st.sustain)
@@ -494,8 +500,18 @@ class Plan:
     def _delay_total_s(self, i: int, st: PlaySettings, speed: float | None) -> float:
         """The delay of steps ``i..end``: each step's own with tempo changes, else the global one."""
         if self.step_delay_ms:
-            factor = effective_delay_ms(1000, st.speed if speed is None else speed, st.sustain) / 1000
-            return self.delay_suffix_ms[i] / 1000 * factor
+            speed_now = st.speed if speed is None else speed
+            key = (speed_now, st.sustain)
+            if self._delay_cache_key != key or len(self._delay_cache_s) != len(self.steps) + 1:
+                sums = [0.0] * (len(self.steps) + 1)
+                total = 0.0
+                for j in range(len(self.steps) - 1, -1, -1):
+                    d = effective_delay_ms(self.step_delay_ms[j], speed_now, st.sustain)
+                    total += max(MIN_DELAY_MS, d) / 1000
+                    sums[j] = total
+                self._delay_cache_key = key
+                self._delay_cache_s = tuple(sums)
+            return self._delay_cache_s[i]
         return (len(self.steps) - i) * self.delay_s(st, speed)
 
     def delay_s(self, st: PlaySettings, speed: float | None = None) -> float:
@@ -557,10 +573,17 @@ def build_plan(parsed: ParsedSheet, st: PlaySettings, title: str = "") -> Plan:
         for ev in steps:                       # the last tempo change at or before the step wins
             k = bisect.bisect_right(offsets, ev.src_start) - 1
             per_step.append(st.tempo_changes[k][1] if k >= 0 else st.delay_ms)
-    elif st.tempo_exact and steps:
-        per_step = [st.delay_ms] * len(steps)   # the same delay, kept per step for the estimates
+    elif steps and (st.tempo_exact or st.swing > 0):
+        per_step = [st.delay_ms] * len(steps)   # kept per step for swing and/or the estimates
     else:
         per_step = []
+    if per_step and st.swing > 0 and not st.tempo_exact:
+        # A swung pair normally lasts 2 x the step: the first step waits longer, the second
+        # starts sooner. The 25 ms floor can make the fast step longer at extreme settings.
+        # Applying it to the per-step delays keeps tempo marks intact.
+        per_step = [max(MIN_DELAY_MS,
+                        round(d * (1.0 + st.swing if i % 2 == 0 else 1.0 - st.swing)))
+                    for i, d in enumerate(per_step)]
     if per_step:
         tail = [0] * (len(per_step) + 1)
         for i in range(len(per_step) - 1, -1, -1):

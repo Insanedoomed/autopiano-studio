@@ -461,16 +461,33 @@ def build_play_page(win: "MainWindow") -> QWidget:
                              "beat), 8 = eighth notes, 16 = sixteenth notes.")
     # One column: two columns need more width than the narrow side drawer has.
     grid.addWidget(field("Delay (ms)", win.delay_spin), 0, 0)
-    grid.addWidget(field("Target BPM", win.bpm_spin), 1, 0)
+    bpm_row = QWidget()
+    bpm_lay = QHBoxLayout(bpm_row)
+    manager.spaced(bpm_lay, 0, 1)
+    bpm_lay.addWidget(field("Target BPM", win.bpm_spin), 1)
+    win.tap_btn = Button("Tap", "tune")
+    win.tap_btn.setToolTip("Tap the beat a few times (or press Ctrl+T); the median sets the "
+                           "Target BPM after the second tap.")
+    win.tap_btn.clicked.connect(win.tap_target_bpm)
+    bpm_lay.addWidget(win.tap_btn)
+    grid.addWidget(bpm_row, 1, 0)
     grid.addWidget(field("Division", win.div_combo,
                         "4 = 1/4 notes, 8 = 1/8 notes, 16 = 1/16 notes per step."), 2, 0)
+    win.swing_spin = _spin(0, 60, 0, "%")
+    win.swing_spin.setKeyboardTracking(False)
+    win.swing_spin.valueChanged.connect(win._on_swing_changed)
+    win.swing_spin.setToolTip("Swing is for ms mode: the first step of each pair waits longer and "
+                              "the second starts sooner, keeping the pair's total length unless the "
+                              "player's 25 ms floor is reached. BPM mode ignores it so the grid stays exact.")
+    grid.addWidget(field("Swing", win.swing_spin,
+                        "0 % is straight; 25 % gives a light shuffle. Saved with the song."), 3, 0)
     win.length_edit = QLineEdit()
     win.length_edit.setPlaceholderText("e.g. 3:06")
     win.length_edit.setToolTip("The time printed next to a sheet (mm:ss). Type it and press Enter "
                                "to set the BPM so the whole sheet lasts exactly that long.")
     win.length_edit.editingFinished.connect(win._on_length_edit)
     grid.addWidget(field("Match length", win.length_edit,
-                        "Press Enter to fit the BPM to a printed length."), 3, 0)
+                        "Press Enter to fit the BPM to a printed length."), 4, 0)
     grid.setColumnStretch(0, 1)
     tempo.add(grid)
     # Tempo changes belong beside the BPM they change, not three cards down in
