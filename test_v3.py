@@ -999,9 +999,11 @@ class HotkeyPresetTests(WindowCase):
         self.assertEqual(win._prefs.text("hotkeys/preset"), "safe")
         self.assertEqual(win._hotkey_bindings["play"], "Ctrl+Alt+F4")
         self.assertEqual(win._prefs.text("hotkeys/play"), "F4")     # the F-keys are kept
+        self.assertEqual(win.chip_box.cap_text("preview"), "Ctrl+Alt+F2")
         win.set_hotkey_preset(False)
         self.assertEqual(win._hotkey_bindings["play"], "F4")
         self.assertEqual(win._prefs.text("hotkeys/safe/play"), "Ctrl+Alt+F4")
+        self.assertEqual(win.chip_box.cap_text("preview"), "F2")
 
     def test_a_saved_f_key_binding_is_used_and_never_silently_changed(self) -> None:
         settings = QSettings(self.ini, QSettings.Format.IniFormat)

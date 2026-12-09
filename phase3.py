@@ -58,6 +58,7 @@ class Phase3Mixin:
         self._counted = False
         self._count_action = None
         self._metro_bpm = 0.0
+        self._pending_preview: bool | None = None
         self._resume_at: tuple[int, str] | None = None
         self._play_mode = "cursor"
         self._tray = None
@@ -95,6 +96,71 @@ class Phase3Mixin:
         if self._hotkeys is not None and getattr(self._hotkeys, "supported", True):
             self._hotkey_watch.start()
 
+        self._preview_audio_warned = False
+        self._audio_failures = 0
+        self._audio_watch = QTimer(self)                 # a stopped sink looks on but is silent
+        self._audio_watch.setInterval(3000)
+        self._audio_watch.timeout.connect(self._audio_watch_tick)
+        self._audio_watch.start()
+
+    def _audio_watch_tick(self) -> None:
+        """Reopen a Preview or metronome sink that Windows stopped behind our back."""
+        if self._audio is None:
+            return
+        needed = self.metro_check.isChecked() or (
+            self._switch is not None and getattr(self._switch, "use_preview", False))
+        if not needed:
+            return
+        if self._audio.running:
+            self._preview_audio_warned = False
+            self._audio_failures = 0
+            self._audio_watch.setInterval(3000)
+            return
+        if self._audio.start():
+            self._preview_audio_warned = False
+            self._audio_failures = 0
+            self._audio_watch.setInterval(3000)
+            self._set_diag("The audio output was restarted (the device changed).")
+        else:
+            # A missing device must not be reopened (and reported) every 3 s.
+            self._audio_failures = min(6, self._audio_failures + 1)
+            self._audio_watch.setInterval(min(60000, 3000 * (2 ** self._audio_failures)))
+            if not self._preview_audio_warned:
+                self._preview_audio_warned = True
+                self._set_diag(self._audio.error or "The audio output stopped; sound is off.")
+
+    def ensure_preview_audio(self) -> bool:
+        """Reopen Preview's sink before a run, so its first note is not silent.
+
+        False means Preview is on but the speakers cannot start; the caller must
+        not start a silent run (no key would be sent either).  A metronome-only
+        failure is not fatal: the keys can still play.
+        """
+        if self._audio is None or self._switch is None:
+            return True
+        if not getattr(self._switch, "use_preview", False):
+            if not self.metro_check.isChecked() or self._audio.running:
+                return True
+        if self._audio.running:
+            return True
+        if self._audio.start():
+            self._preview_audio_warned = False
+            self._audio_failures = 0
+            self._audio_watch.setInterval(3000)
+            return True
+        return False
+
+    def preview_ready(self) -> bool:
+        """Audio check before a run; a Preview run with no sound is canceled, not faked."""
+        if self.ensure_preview_audio():
+            return True
+        if self._switch is None or not getattr(self._switch, "use_preview", False):
+            return True                                  # only the silent metronome is affected
+        error = self._audio.error if self._audio is not None else ""
+        self._set_diag((error + " " if error else "") +
+                       "Preview is on but the speakers are not available; no keys were sent.")
+        return False
+
     def _restore_phase3(self) -> None:
         """Restore the switches saved by the last run (never while a run is playing)."""
         self.focus_target.setText(self._prefs.text("focus/target"))
@@ -116,28 +182,34 @@ class Phase3Mixin:
 
     def on_preview(self, on: bool) -> None:
         """Preview mode: the sheet plays as sound through the speakers (no key is sent)."""
-        if self._engine.state != STOPPED:             # the backend may only swap while stopped
-            self._silent(self.preview_check, lambda: self.preview_check.setChecked(not on))
-            self._prefs.set_flag("audio/preview", not on)
-            self._set_diag("Stop the run first: Preview may only switch while stopped.")
-            return
         self._prefs.set_flag("audio/preview", on)
+        if self._engine.state != STOPPED:
+            # No key may change hands in the middle of a step.  Stop the run once and
+            # apply the switch as soon as it has released its keys, instead of making
+            # the user click the switch off and on again.
+            self._pending_preview = bool(on)
+            self._set_diag("Stopping the run; Preview switches when the keys are released.")
+            self.stop()
+            return
         if self._audio is None or self._switch is None:
             if on:
                 self._silent(self.preview_check, lambda: self.preview_check.setChecked(False))
                 self._prefs.set_flag("audio/preview", False)
                 self._set_diag("Preview needs the audio output (QtMultimedia); keys still work.")
             return
-        if self._engine.state != STOPPED:
-            self._engine.stop()                      # the backend may only switch while stopped
         if on:
-            if not self._audio.running and not self._audio.start():
-                self._silent(self.preview_check, lambda: self.preview_check.setChecked(False))
-                self._prefs.set_flag("audio/preview", False)
-                self._set_diag(self._audio.error or "The audio output could not start.")
-                return
             self._switch.use_preview = True
-            self._set_diag("Preview on: the sheet plays through the speakers, no key is sent")
+            if self._audio.running or self._audio.start():
+                self._preview_audio_warned = False
+                self._audio_failures = 0
+                self._audio_watch.setInterval(3000)
+                self._set_diag("Preview on: the sheet plays through the speakers, no key is sent")
+            else:
+                # Keep the user's choice: a missing device is often temporary, and
+                # the watchdog must still see that Preview wants sound.  No key is
+                # sent either way, so this is safe; the message says what happened.
+                self._set_diag((self._audio.error or "The audio output could not start.")
+                               + " Preview stays on and retries.")
             self.refresh_focus_hint()
         else:
             self._switch.use_preview = False
@@ -735,7 +807,7 @@ class Phase3Mixin:
         self._tray = tray_mod.build(self, self.theme.accent, {
             "Show window": self._tray_show,
             "Play / pause": self.toggle_pause,
-            "Preview": self._tray_preview,
+            "Preview": self.toggle_preview,
             "Quit": QApplication.quit})
 
     def _tray_show(self) -> None:
@@ -743,7 +815,8 @@ class Phase3Mixin:
         self.raise_()
         self.activateWindow()
 
-    def _tray_preview(self) -> None:
+    def toggle_preview(self) -> None:
+        """Flip Preview from the tray or its hotkey (all paths use the same check)."""
         self.preview_check.setChecked(not self.preview_check.isChecked())
 
     # ---- hotkeys: bindings, the safe preset, and the thread watchdog ---------------
@@ -781,8 +854,8 @@ class Phase3Mixin:
         self._hotkey_bindings = self._load_bindings(preset)
         self._apply_hotkey_bindings()
         self._sync_hotkey_controls()
-        self._set_diag("Safe hotkey preset: Ctrl+Alt+F3-F10 (games keep their F-keys)" if safe
-                       else "Default hotkeys: F3-F10 on their own")
+        self._set_diag("Safe hotkey preset: Ctrl+Alt+F2-F10 (games keep their F-keys)" if safe
+                       else "Default hotkeys: F2-F10 on their own")
 
     def _sync_hotkey_controls(self) -> None:
         toggle = getattr(self, "hotkey_safe_toggle", None)
@@ -790,6 +863,9 @@ class Phase3Mixin:
             self._silent(toggle, lambda: toggle.setChecked(self._hotkey_preset == "safe"))
         for name, cap in getattr(self, "hotkey_caps", {}).items():
             cap.setText(self._hotkey_bindings.get(name, hotkey_ui.DEFAULTS[name]))
+        strip = getattr(self, "chip_box", None)
+        if strip is not None and hasattr(strip, "set_bindings"):
+            strip.set_bindings(self._hotkey_bindings)
 
     def _apply_hotkey_bindings(self) -> None:
         if self._hotkeys is None or not hasattr(self._hotkeys, "set_bindings"):
@@ -836,7 +912,7 @@ class Phase3Mixin:
             restarted = False
             self._set_diag(f"Could not restart the hotkeys: {exc}")
         if restarted:
-            self._set_diag("The hotkey thread had stopped; it was restarted (F3-F10 work again).")
+            self._set_diag("The hotkey thread had stopped; it was restarted (F2-F10 work again).")
             self._apply_hotkey_bindings()
         else:
             self._hotkey_watch.stop()

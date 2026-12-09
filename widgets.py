@@ -683,6 +683,9 @@ class KeyCap(QWidget, _StyledMixin):
         self.updateGeometry()
         self.update()
 
+    def text(self) -> str:
+        return self._text
+
     def sizeHint(self) -> QSize:  # noqa: N802
         m = manager.metrics
         fm = QFontMetrics(manager.font("caption", mono=True, semibold=True))

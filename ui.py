@@ -18,12 +18,13 @@ from typing import Protocol
 
 import math
 import os
+import sys
 import time
 
 from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QVBoxLayout, QWidget)
+                               QMainWindow, QMenu, QMessageBox, QSizePolicy, QVBoxLayout, QWidget)
 
 import app_install
 import categories as cat
@@ -43,7 +44,7 @@ import storage
 import version
 import welcome as welcome_mod
 from audio import AudioOutput, SwitchBackend
-from containers import PageStack, Sidebar, crossfade, finish_crossfade
+from containers import FlowLayout, PageStack, Sidebar, crossfade, finish_crossfade
 from editor_tools import SheetEditor
 from engine import (PAUSED, PLAYING, STOPPED, Engine, Job, PlaybackClock,
                     PlayInfo, PlaySettings, StepInfo, bpm_to_ms, build_plan, format_clock,
@@ -95,8 +96,13 @@ PAGE_HINTS = ("Load a sheet, set the timing, then press Play.",
               "Shape the feel: humanize, pitch, chords and the preview synth.",
               "Themes, layout, UI scale and the HUD overlay.",
               "Global hotkeys, safe mode and what to do when a game owns a key.")
-HEADER_KEYS = (("F4", "Play"), ("F5", "Stop"), ("F3", "Pause"), ("F6", "Panic"), ("F7", "HUD"),
-               ("F8", "Suspend"), ("F9", "Theme"), ("F10", "HUD edit"))
+HEADER_KEYS = (("F4", "Play"), ("F5", "Stop"), ("F3", "Pause"), ("F2", "Preview"),
+               ("F6", "Panic"), ("F7", "HUD"), ("F8", "Suspend"), ("F9", "Theme"),
+               ("F10", "HUD edit"))
+#: The action behind each header cap, in the same order as ``HEADER_KEYS``.
+HEADER_ACTIONS = ("play", "stop", "pause", "preview", "panic", "hud", "suspend", "theme",
+                  "hud_edit")
+assert len(HEADER_ACTIONS) == len(HEADER_KEYS), "one action per header cap"
 assert len(PAGE_HINTS) == len(PAGES), "each page needs exactly one hint"
 
 
@@ -109,6 +115,113 @@ class HotkeyController(Protocol):
 def is_placeholder(text: str) -> bool:
     """True for empty text or the untouched 'Insert ... here' tab placeholders."""
     return not text.strip() or any(m in text for m in PLACEHOLDER_MARKERS)
+
+
+class _Root(QWidget):
+    """The window's background: opaque and theme-coloured.
+
+    A transparent root let every child repaint reach the native window, which
+    fills itself from the palette before Qt paints.  That full repaint was the
+    white flash.  This root paints every pixel, so a repaint stops here.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(event.rect(), QColor(manager.palette.bg))
+        p.end()
+        super().paintEvent(event)
+
+
+def set_window_topmost(window: QWidget, on: bool) -> None:
+    """Set the topmost state in place, without recreating the native window.
+
+    ``setWindowFlag(WindowStaysOnTopHint)`` destroys and recreates the native
+    window, and Windows briefly paints it white.  ``SetWindowPos`` changes only
+    the z-order of the handle that is already there, so nothing flashes.  The Qt
+    flag is still the fallback off Windows (and on the offscreen test platform).
+    """
+    if sys.platform == "win32" and QApplication.platformName() == "windows":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                            wintypes.UINT)
+            user32.SetWindowPos.restype = wintypes.BOOL
+            # HWND_TOPMOST is (HWND)-1, HWND_NOTOPMOST is (HWND)-2.
+            # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE: keep the place and the focus.
+            if user32.SetWindowPos(wintypes.HWND(int(window.winId())),
+                                   wintypes.HWND(-1 if on else -2), 0, 0, 0, 0,
+                                   0x0002 | 0x0001 | 0x0010):
+                return
+        except Exception:                       # pragma: no cover - depends on the Windows API
+            pass
+    if bool(window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != on:
+        window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
+        if window.isVisible():
+            window.show()
+
+
+class _HeaderStrip(QFrame):
+    """The hotkey caps in a wrapping row, so every label stays readable.
+
+    A single fixed row squeezed the labels as soon as the window was narrower
+    than the nine hints (or the UI scale made them wider).  The flow layout gives
+    each cap-and-label pair its own width and moves the extra pairs to the next
+    row.  The strip also follows a rebound key, so the top line never lies.
+    """
+
+    def __init__(self, pairs, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("hintbar")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._flow = FlowLayout(self, spacing=manager.metrics.sp(1))
+        manager.spaced(self._flow, (1, 0.5, 1, 0.5), 1)
+        self._caps: dict[str, KeyCap] = {}
+        self._pairs: dict[str, tuple[QWidget, str]] = {}
+        for (cap, label), action in zip(pairs, HEADER_ACTIONS):
+            item = QWidget(self)
+            row = QHBoxLayout(item)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(manager.metrics.sp(0.75))
+            key = KeyCap(cap, item)
+            text = QLabel(label, item)
+            text.setObjectName("hint")
+            row.addWidget(key)
+            row.addWidget(text)
+            item.setToolTip(f"{cap}: {label}")
+            self._flow.addWidget(item)
+            self._caps[action] = key
+            self._pairs[action] = (item, label)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._flow.heightForWidth(width)
+
+    def set_bindings(self, bindings: dict[str, str]) -> None:
+        """Show the keys that are in use now (a preset or a rebind), then re-wrap."""
+        for action, cap in self._caps.items():
+            text = bindings.get(action, "")
+            if text:
+                cap.setText(text)
+            item, label = self._pairs[action]
+            item.setToolTip(f"{text or cap.text()}: {label}")
+        self._flow.invalidate()
+        self.updateGeometry()
+        self.update()
+
+    def cap_text(self, action: str) -> str:
+        """The cap text for one action (used by the tests)."""
+        return self._caps[action].text()
 
 
 class MainWindow(Phase3Mixin, QMainWindow):
@@ -170,6 +283,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._export_dir: Path | None = None
         self._active_game = ""
         self._interactive = False        # the real window asks before dropping unsaved work
+        self._topmost = False            # re-applied on every show (Mini Player -> window)
         self._started_at = time.time()
         safety.configure(self._folder)
         safety.shared().attach_qt(QApplication.instance())
@@ -201,7 +315,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
     # ------------------------------------------------------------ UI building
 
     def _build_ui(self) -> None:
-        root = QWidget()
+        root = _Root()
         root.setObjectName("root")
         self.setCentralWidget(root)
         self.setAcceptDrops(True)                  # drop songs / packs / projects onto the window
@@ -238,21 +352,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.subtitle = QLabel("")
         self.subtitle.setObjectName("warn")
         head.addWidget(self.subtitle)
-        # The hotkey hints now sit in one quiet "keyboard strip" instead of
-        # floating loose in the header.
-        self.chip_box = QFrame()
-        self.chip_box.setObjectName("hintbar")
-        self.chip_box.setFrameShape(QFrame.Shape.NoFrame)
-        chips = QHBoxLayout(self.chip_box)
-        manager.spaced(chips, (1, 0.5, 1, 0.5), 1)
-        for cap, label in HEADER_KEYS:
-            chips.addWidget(KeyCap(cap))
-            hint = QLabel(label)
-            hint.setObjectName("hint")
-            chips.addWidget(hint)
-            chips.addSpacing(manager.metrics.sp(1))
-        head.addWidget(self.chip_box)
         top_lay.addLayout(head)
+        # The hotkey hints sit in one quiet "keyboard strip" of their own, so a
+        # narrow window or a large UI scale wraps them instead of clipping them.
+        self.chip_box = _HeaderStrip(HEADER_KEYS, top)
+        top_lay.addWidget(self.chip_box)
         hint_row = QHBoxLayout()
         manager.spaced(hint_row, 0, 1)
         self.page_hint = QLabel(PAGE_HINTS[0])
@@ -264,7 +368,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         top_lay.addLayout(hint_row)
         content.addWidget(top)
 
-        self.stack = PageStack()
+        self.stack = PageStack(opaque=True)          # the page area fills itself
         self.stack.addWidget(pages.build_play_page(self))
         self.stack.addWidget(pages.build_library_page(self))
         self.stack.addWidget(pages.build_studio_page(self))
@@ -794,6 +898,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not plan.steps:
             self._set_diag("Canceled Run. Nothing to play in the Loop Start/End range.")
             return
+        if not self.preview_ready():
+            return
         # Every key this run will use must be in the bank before the engine starts:
         # rendering a cold note inside the engine thread delays the next step.
         self._warm_plan(plan)
@@ -847,6 +953,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
             jobs.append(Job(name, song.sheet, st, from_editor=False))
         if not jobs:
             return
+        if not self.preview_ready():
+            return
         warm = "".join(step.keys for job in jobs
                        for step in build_plan(parse_sheet(job.sheet, job.settings.dash_is_rest,
                                                           job.settings.space_is_separator),
@@ -869,8 +977,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
     def on_hotkey(self, name: str) -> None:
         """Slot for the global hotkey manager."""
         {"play": self.play, "stop": self.stop, "pause": self.toggle_pause,
-         "theme": self.cycle_theme, "hud": self.toggle_hud, "panic": self.panic,
-         "hud_edit": self.toggle_hud_edit_hotkey}.get(name, lambda: None)()
+         "preview": self.toggle_preview, "theme": self.cycle_theme, "hud": self.toggle_hud,
+         "panic": self.panic, "hud_edit": self.toggle_hud_edit_hotkey}.get(name, lambda: None)()
 
     def toggle_hud(self) -> None:
         """F7: show or hide the HUD overlay."""
@@ -927,6 +1035,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._flush_timer.start()
         elif state == STOPPED:
             self._reset_play_ui()
+        if state == STOPPED and self._pending_preview is not None:
+            pending, self._pending_preview = self._pending_preview, None
+            self.on_preview(pending)             # the run has released its keys: switch now
 
     def _on_finished(self, reason: str) -> None:
         text = {"completed": "Finished.", "stopped": "Stopped.", "empty": "Nothing to play.",
@@ -2401,6 +2512,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not part.strip() or not plan.steps:
             self._set_diag("Nothing to play in that part of the sheet.")
             return
+        if not self.preview_ready():
+            return
         title = (self.song_name.text().strip() or "Untitled") + suffix
         self._warm_plan(plan)
         self._play_editor, self._play_offset = ed, start
@@ -2790,8 +2903,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._sync_hud_controls()
 
     def _toggle_top(self, on: bool) -> None:
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
-        self.show()
+        """Keep window on top: change the z-order in place (no recreate, no white flash)."""
+        self._topmost = bool(on)
+        set_window_topmost(self, self._topmost)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's own name
+        super().showEvent(event)
+        if self._topmost:
+            set_window_topmost(self, True)
 
     def _toggle_hud(self, on: bool) -> None:
         self._hud.setVisible(on)

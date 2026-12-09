@@ -6,7 +6,7 @@ thread. Keys are swallowed by the registration (same as AHK's ``F4::``).
 
 Defaults (all editable on the Hotkeys page, and saved between launches):
 
-    F4 Play   F5 Stop   F3 Pause/Resume   F6 Panic stop
+    F4 Play   F5 Stop   F3 Pause/Resume   F2 Preview   F6 Panic stop
     F7 HUD   F8 Suspend/resume   F9 Cycle theme   F10 HUD edit mode
 
 Command line::
@@ -63,7 +63,7 @@ _PM_NOREMOVE = 0x0000
 class HotkeyManager(QObject):
     """Registers the global hotkeys and reports presses as Qt signals."""
 
-    pressed = Signal(str)             # "play" | "stop" | "pause" | ... | "panic" | "hud_edit"
+    pressed = Signal(str)             # "play" | "stop" | "pause" | "preview" | ... | "hud_edit"
     suspended_changed = Signal(bool)  # F8 toggled
     failed = Signal(str)              # hotkeys another program already owns
 

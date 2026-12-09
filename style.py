@@ -17,7 +17,7 @@ from dataclasses import replace
 from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QObject, QVariantAnimation, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication, QLayout, QWidget
 
 from qss import build_qss
@@ -53,9 +53,11 @@ class StyleManager(QObject):
         the sheet or make every widget re-lay out; that relayout can show as the white
         flash seen when the Animations switch was clicked.
         """
-        if theme is not None:
+        theme_changed = theme is not None
+        if theme_changed:
             self.theme = theme
             self.palette = derive_palette(theme)
+            self.apply_palette()
         updates = {k: v for k, v in (("scale", scale), ("density", density), ("radius", radius))
                    if v is not None}
         if updates:
@@ -64,11 +66,69 @@ class StyleManager(QObject):
             self._reapply_registry()
         if animations is not None:
             self.animations = bool(animations)
-        structural = theme is not None or bool(updates)
+        structural = theme_changed or bool(updates)
         if apply and structural:
             self.apply_stylesheet()
         if structural:
             self.changed.emit()
+
+    def apply_palette(self) -> None:
+        """Give the whole application the active theme's palette.
+
+        The stylesheet paints the custom widgets, but Qt still fills a top-level
+        window with ``QPalette::Window`` before the widgets paint.  That default
+        colour is near white, so any full repaint (a page switch, or a fade
+        landing at once) could show a white frame.  Keeping the palette in step
+        with the theme makes every such fill the window colour instead.
+        """
+        app = QApplication.instance()
+        if app is None:
+            return
+        p = self.palette
+        colours = {
+            QPalette.ColorRole.Window: p.bg,
+            QPalette.ColorRole.WindowText: p.text,
+            QPalette.ColorRole.Base: p.raised,
+            QPalette.ColorRole.AlternateBase: p.surface,
+            QPalette.ColorRole.Text: p.text,
+            QPalette.ColorRole.Button: p.raised,
+            QPalette.ColorRole.ButtonText: p.text,
+            QPalette.ColorRole.BrightText: p.warn,
+            QPalette.ColorRole.Highlight: p.accent,
+            QPalette.ColorRole.HighlightedText: p.on_accent,
+            QPalette.ColorRole.ToolTipBase: p.overlay,
+            QPalette.ColorRole.ToolTipText: p.text,
+            QPalette.ColorRole.PlaceholderText: p.dim,
+            QPalette.ColorRole.Link: p.accent,
+            QPalette.ColorRole.LinkVisited: p.accent2,
+            QPalette.ColorRole.Mid: p.border,
+            QPalette.ColorRole.Dark: p.border,
+            QPalette.ColorRole.Light: p.raised,
+            QPalette.ColorRole.Shadow: p.bg,
+        }
+        palette = QPalette()
+        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+            for role, colour in colours.items():
+                palette.setColor(group, role, QColor(colour))
+        for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text,
+                     QPalette.ColorRole.ButtonText):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(p.dim))
+        for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base,
+                     QPalette.ColorRole.Button):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(p.surface))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,
+                         QColor(p.surface))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText,
+                         QColor(p.dim))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ToolTipBase,
+                         QColor(p.overlay))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ToolTipText,
+                         QColor(p.dim))
+        accent_role = getattr(QPalette.ColorRole, "Accent", None)
+        if accent_role is not None:
+            palette.setColor(accent_role, QColor(p.accent))
+        if app.palette() != palette:
+            app.setPalette(palette)
 
     def apply_stylesheet(self) -> None:
         """Install the application stylesheet for the current palette and metrics.

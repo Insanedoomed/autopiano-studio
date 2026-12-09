@@ -540,7 +540,7 @@ class SwitchBackend:
 
 try:                                            # QtMultimedia ships with PySide6, but never rely on it
     from PySide6.QtCore import QIODevice, QObject
-    from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+    from PySide6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
     _HAVE_QT_AUDIO = True
 except Exception:                                # pragma: no cover - depends on the installation
     _HAVE_QT_AUDIO = False
@@ -582,12 +582,31 @@ class AudioOutput(QObject):  # type: ignore[misc]
 
     @property
     def running(self) -> bool:
-        return self._sink is not None
+        """True only while the sink can still make sound.
+
+        A sink that Windows stopped (device change, sleep, another app taking the
+        endpoint) is not ``None`` but makes silence; the old check still said
+        "running", so Preview stayed silent until it was switched off and on.
+        """
+        if self._sink is None:
+            return False
+        if not _HAVE_QT_AUDIO:
+            return True
+        try:
+            # Compare the values: PySide6 can hand back an enum member from a
+            # different wrapper, and enum members compare by identity.
+            state = self._sink.state()
+            return int(getattr(state, "value", state)) in (
+                int(QAudio.State.ActiveState.value), int(QAudio.State.IdleState.value))
+        except Exception:                     # deleted C++ object / unknown state
+            return False
 
     def start(self) -> bool:
         """Open the default audio output; ``False`` (with ``error`` set) if that is not possible."""
         if self._sink is not None:
-            return True
+            if self.running:
+                return True
+            self.stop()                         # a stopped sink must be opened again
         if not _HAVE_QT_AUDIO:
             self.error = "Audio is not available (QtMultimedia could not be loaded)."
             return False
@@ -612,6 +631,10 @@ class AudioOutput(QObject):  # type: ignore[misc]
             self._device = _MixerDevice(self.mixer)
             sink.start(self._device)
             self._sink = sink
+            if not self.running:                       # started in StoppedState: no sound
+                self.stop()
+                self.error = "The audio output did not start."
+                return False
             self.mixer.warm_async()                    # the first note never waits for the synth
             self.error = ""
             return True

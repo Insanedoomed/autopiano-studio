@@ -1,15 +1,32 @@
 # Changelog
 
-## V1.4 - in progress
+## V1.4 - 2026-12-09
 
 ### A calmer, sharper studio, and six new themes
 
-* **The Animations switch no longer repaints the window.** Flipping it re-laid out every page
-  and repainted the whole window - a relayout that can show as a white flash - and the switch's
-  knob kept moving with the old setting (off animated, on jumped). It now changes only the
-  motion flag, snaps its knob at once, and leaves the layout and the stylesheet alone. A page
-  fade or theme crossfade that is still running lands at once instead of repainting the page.
-  A theme, scale or rounding change still repaints the app as before.
+* **The whole window no longer flashes white.** Two causes are fixed. Flipping Animations used
+  to re-lay out every page and repaint the whole window; it now changes only the motion flag,
+  snaps its knob at once, and lands a running page fade or theme crossfade. And the window had
+  no dark palette of its own, so a full repaint could show the default near-white window colour:
+  the app palette now follows the theme, and the window background, main page area and sidebar
+  paint their own background. A page switch, or the switch landing a running fade, no longer
+  repaints the whole window. A theme, scale or rounding change still repaints the app as before.
+* **The "Keep window on top" button no longer flashes.** It changed a Qt window flag and called
+  `show()`, which destroyed and recreated the native window (a white flash when it went on and
+  again when it went off). On Windows it now changes only the z-order of the window that is already
+  there, applies it again after the Mini Player, and does not take the focus from the game. The Qt
+  fallback is used only if that call fails.
+* **Preview recovers when Windows stops the audio output.** A device change, sleep or wake can
+  stop the audio sink. The old check asked only whether a sink existed, so Preview still showed
+  on but made no sound until it was switched off and on. A stopped sink now counts as stopped,
+  starting again opens a fresh one, and a 3 s watchdog reopens it while Preview or the metronome
+  needs sound.
+* **F2 toggles Preview through the speakers.** The header strip, the Hotkeys page and the safe
+  preset (Ctrl+Alt+F2) all show it. It can be rebound like every other key, and the tray uses the
+  same toggle. The strip wraps to a second row (or more at a large UI scale) instead of squeezing
+  the labels, and it shows the keys that are in use now, not only the defaults. Turning Preview
+  while a run is playing now stops that run once and switches when its keys are released,
+  instead of asking for the off/on/off dance.
 * **The Mini Player gives the window back properly.** Leaving it used to restore a stale size: a
   maximized window came back as a small window in the corner with the rest of the screen blank.
   The window now returns at the size and position it had, stays maximized when it was maximized,
@@ -59,8 +76,8 @@
   Each carries its own HUD key colours and note style, so F9 changes the overlay too. That makes
   **33 built-in themes**.
 * **Each page now says what it is for.** A quiet line under the page title ("Load a sheet, set the
-  timing, then press F4 to play.") replaces the guesswork, and the eight hotkey hints sit together
-  in one compact strip instead of floating loose in the header.
+  timing, then press F4 to play.") replaces the guesswork, and the nine hotkey hints (now with
+  F2 Preview) sit together in one compact strip instead of floating loose in the header.
 * **Softer surfaces, clearer cards.** Cards and the sidebar pick up a barely-there top-to-bottom
   wash and a hairline highlight; cards with a title get a thin divider under the header. Nothing
   moved, so every existing layout still fits.
@@ -88,8 +105,9 @@
   ms mode only, is saved in the song's `swing:` header (ignored by V1), and leaves a 0 % song
   byte-identical to before. BPM, delay, division and swing are kept per track, so switching tracks
   restores each song's own tempo.
-* The player path - parsing, timing, input, safety, saving and the song format - is unchanged from
-  V1.3.6. This build is V1.4 for testing; it is not released yet.
+* **New README screenshots.** The README and the release notes show real V1.4 captures of Play,
+  Library, Studio, Appearance and Hotkeys, in the Stealth theme.
+* V1 song files still open and play unchanged. This is the V1.4 release.
 
 ## V1.3.6 - 2026-12-06
 

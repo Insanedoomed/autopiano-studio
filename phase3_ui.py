@@ -30,7 +30,8 @@ def preview_card(win: "MainWindow") -> Card:
     card = Card("Preview & metronome", icon="play", collapsible=True, key="preview")
     win.preview_row = SettingRow(
         "Preview through the speakers",
-        "Plays the sheet as sound with the HUD, so nothing is sent to the game.")
+        "Plays the sheet as sound with the HUD, so nothing is sent to the game. "
+        "Switching while a run plays stops that run first. Default hotkey: F2.")
     win.preview_check = win.preview_row.toggle
     win.metro_row = SettingRow(
         "Metronome", "One click per beat of the sheet (it needs Preview, which uses the output).")
@@ -172,8 +173,8 @@ def hotkey_bindings(win: "MainWindow") -> QWidget:
                           "piano plays letters as notes, so a letter hotkey would take that note "
                           "from the game. Bindings are saved and used at once, and again on the "
                           "next launch.", "hint"))
-    win.hotkey_safe_toggle = Toggle("Safe preset: Ctrl+Alt+F3-F10")
-    win.hotkey_safe_toggle.setToolTip("For games that use F3-F10 themselves: with Ctrl+Alt added, the "
+    win.hotkey_safe_toggle = Toggle("Safe preset: Ctrl+Alt+F2-F10")
+    win.hotkey_safe_toggle.setToolTip("For games that use F2-F10 themselves: with Ctrl+Alt added, the "
                                       "game keeps its keys and the hotkeys still work.")
     win.hotkey_safe_toggle.toggled.connect(win.set_hotkey_preset)
     col.addWidget(win.hotkey_safe_toggle)

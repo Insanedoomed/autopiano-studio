@@ -52,13 +52,14 @@ class HotkeyNameTests(unittest.TestCase):
         cleaned = H.cleaned({"play": "f9", "stop": "Q4", "pause": "", "theme": None})
         self.assertEqual(cleaned, {"play": "F9"})
 
-    def test_the_defaults_are_eight_distinct_f_keys(self) -> None:
-        self.assertEqual(len(H.DEFAULTS), 8)
+    def test_the_defaults_are_nine_distinct_f_keys(self) -> None:
+        self.assertEqual(len(H.DEFAULTS), 9)
         self.assertEqual({H.parse_key(text) for text in H.DEFAULTS.values()},
-                         {H.VK_F1 + n for n in range(2, 10)})        # F3..F10
+                         {H.VK_F1 + n for n in range(1, 10)})        # F2..F10
         self.assertEqual(H.DEFAULTS["play"], "F4")                   # V1's keys did not move
         self.assertEqual(H.DEFAULTS["stop"], "F5")
         self.assertEqual(H.DEFAULTS["pause"], "F3")
+        self.assertEqual(H.DEFAULTS["preview"], "F2")                # V1.4: the preview sound
         self.assertEqual(H.DEFAULTS["suspend"], "F8")
         self.assertEqual(H.DEFAULTS["theme"], "F9")
         self.assertEqual(H.DEFAULTS["panic"], "F6")                  # V2 additions
@@ -665,21 +666,123 @@ class WindowPhase3Tests(base.WindowTestCase):
         expected = win._fmt_duration(SS.analyze(song.sheet, win._settings_from_ui()).duration_s)
         self.assertEqual(win.stat_duration.value_text(), expected)
 
-    def test_preview_refuses_to_flip_while_a_run_is_playing(self) -> None:
+    def test_preview_switch_during_a_run_stops_it_once_and_then_applies(self) -> None:
         from types import SimpleNamespace
         win = self.make()
         win.editor.setPlainText("c d e f g a b c d e f g a b")
         win.play()
         self._wait(lambda: self.engine.state == eng.PLAYING)
-        win._audio = _FakeAudio()
-        win._switch = SimpleNamespace(use_preview=False)
-        win.preview_check.setChecked(True)
-        self.assertFalse(win.preview_check.isChecked())
-        self.assertIn("Stop the run first", win._diag_text)
-        win.stop()
-        self._wait(lambda: self.engine.state == eng.STOPPED)
-        win._audio = None
-        win._switch = None
+        fake = _FakeAudio()
+        switch = SimpleNamespace(use_preview=False)
+        win._audio, win._switch = fake, switch
+        try:
+            win.preview_check.setChecked(True)               # one click, no snap-back
+            self.assertTrue(win.preview_check.isChecked())
+            self.assertIn("Stopping the run", win._diag_text)
+            self._wait(lambda: self.engine.state == eng.STOPPED)
+            self._wait(lambda: switch.use_preview)            # applied after the release
+            self.assertTrue(switch.use_preview)
+        finally:
+            win.stop()
+            self._wait(lambda: self.engine.state == eng.STOPPED)
+            win._audio = None
+            win._switch = None
+            win._pending_preview = None
+
+    def test_the_preview_hotkey_uses_the_same_switch(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        fake = _FakeAudio()
+        switch = SimpleNamespace(use_preview=False)
+        win._audio, win._switch = fake, switch
+        try:
+            win.on_hotkey("preview")
+            self.assertTrue(win.preview_check.isChecked())
+            self.assertTrue(switch.use_preview)
+            win.on_hotkey("preview")
+            self.assertFalse(win.preview_check.isChecked())
+            self.assertFalse(switch.use_preview)
+        finally:
+            win._audio = None
+            win._switch = None
+
+    def test_the_audio_watchdog_reopens_a_stopped_sink(self) -> None:
+        from types import SimpleNamespace
+
+        class StoppedAudio(_FakeAudio):
+            def __init__(self) -> None:
+                super().__init__()
+                self.running = False
+                self.starts = 0
+
+            def start(self) -> bool:
+                self.starts += 1
+                self.running = True
+                return True
+
+        win = self.make()
+        fake = StoppedAudio()
+        win._audio, win._switch = fake, SimpleNamespace(use_preview=True)
+        try:
+            win._audio_watch_tick()
+            self.assertEqual((fake.starts, fake.running), (1, True))
+            self.assertIn("restarted", win._diag_text)
+        finally:
+            win._audio = None
+            win._switch = None
+
+    def test_preview_stays_on_and_retries_when_the_sink_cannot_start(self) -> None:
+        from types import SimpleNamespace
+
+        class DeadAudio(_FakeAudio):
+            def __init__(self) -> None:
+                super().__init__()
+                self.running = False
+                self.error = "No audio output device was found."
+                self.starts = 0
+
+            def start(self) -> bool:
+                self.starts += 1
+                return False
+
+        win = self.make()
+        fake = DeadAudio()
+        win._audio, win._switch = fake, SimpleNamespace(use_preview=False)
+        try:
+            win.preview_check.setChecked(True)
+            self.assertTrue(win.preview_check.isChecked())       # the choice is kept
+            self.assertTrue(win._switch.use_preview)              # no key goes to the game
+            self.assertIn("retries", win._diag_text)
+            win._audio_watch_tick()
+            self.assertGreaterEqual(win._audio_watch.interval(), 6000)   # backoff, no 3 s spam
+        finally:
+            win._audio = None
+            win._switch = None
+            win._pending_preview = None
+            win._audio_watch.setInterval(3000)
+
+    def test_a_preview_run_with_no_speakers_is_canceled_not_faked(self) -> None:
+        from types import SimpleNamespace
+
+        class DeadAudio(_FakeAudio):
+            def __init__(self) -> None:
+                super().__init__()
+                self.running = False
+                self.error = "No audio output device was found."
+
+            def start(self) -> bool:
+                return False
+
+        win = self.make()
+        win._audio, win._switch = DeadAudio(), SimpleNamespace(use_preview=True)
+        win.editor.setPlainText("c d e f")
+        try:
+            win._play_now()
+            self.assertEqual(self.engine.state, eng.STOPPED)
+            self.assertIn("no keys were sent", win._diag_text)
+        finally:
+            win._audio = None
+            win._switch = None
 
     def test_the_metronome_refuses_to_start_while_a_run_is_playing(self) -> None:
         win = self.make()
@@ -698,6 +801,8 @@ class WindowPhase3Tests(base.WindowTestCase):
         from types import SimpleNamespace
 
         class FakeAudio:
+            running = True
+
             def __init__(self) -> None:
                 self.keys = ""
 
@@ -990,6 +1095,29 @@ class HudCountInTests(unittest.TestCase):
 
 class SynthTests(unittest.TestCase):
     """The preview piano itself: renderable notes, a safe ceiling and a soft voice steal."""
+
+    def test_a_stopped_sink_is_not_running(self) -> None:
+        """A sink Windows stopped is not None, but it cannot make sound."""
+        if not audio._HAVE_QT_AUDIO:
+            self.skipTest("QtMultimedia is not available")
+        from types import SimpleNamespace
+        from PySide6.QtMultimedia import QAudio
+
+        out = audio.AudioOutput()
+        for state, expected in ((QAudio.State.ActiveState, True),
+                                (QAudio.State.IdleState, True),
+                                (QAudio.State.SuspendedState, False),
+                                (QAudio.State.StoppedState, False)):
+            out._sink = SimpleNamespace(state=lambda s=state: s)
+            self.assertEqual(out.running, expected, state)
+        class Deleted:
+            def state(self):
+                raise RuntimeError("Internal C++ object already deleted")
+
+        out._sink = Deleted()
+        self.assertFalse(out.running)               # never raises out of a Qt slot
+        out._sink = None
+        self.assertFalse(out.running)
 
     def test_every_register_renders_a_note_with_headroom_and_a_clean_tail(self) -> None:
         for index in (0, 24, 36, 60):

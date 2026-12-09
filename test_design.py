@@ -21,8 +21,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QFontDatabase, QPixmap, QWheelEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QColor, QFontDatabase, QPalette, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
@@ -32,7 +32,7 @@ import layout_modes as LM
 import storage
 import themes as T
 import tokens as K
-from containers import Card, FlowLayout, Ruler, Sidebar, TabHost, ThemeGrid, ruler_position
+from containers import Card, FlowLayout, Ruler, Sidebar, TabHost, ThemeGrid, crossfade, ruler_position
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
 from pages import SCALE_CHOICES, _TransportRow, scale_choice_index, scale_choice_value
@@ -1595,18 +1595,59 @@ class WindowShellTests(WindowTestCase):
         finally:
             manager.configure(scale=1.0)
 
-    def test_header_strip_stays_inside_the_window(self) -> None:
+    def _assert_header_strip_fits(self, win, tag: object) -> None:
+        """Every cap and label keeps its full width, and the strip height holds them."""
+        from ui import HEADER_KEYS
+        from widgets import KeyCap
+
+        self.assertTrue(win.chip_box.isVisible(), tag)
+        left = win.chip_box.mapTo(win, QPoint(0, 0)).x()
+        right = win.chip_box.mapTo(win, QPoint(win.chip_box.width(), 0)).x()
+        self.assertGreaterEqual(left, 0, tag)
+        self.assertLessEqual(right, win.width(), tag)
+        labels = [lab for lab in win.chip_box.findChildren(QLabel)
+                  if lab.objectName() == "hint"]
+        caps = win.chip_box.findChildren(KeyCap)
+        self.assertEqual(len(labels), len(HEADER_KEYS), tag)
+        self.assertEqual(len(caps), len(HEADER_KEYS), tag)
+        for label in labels:
+            self.assertTrue(label.isVisible(), (tag, label.text()))
+            self.assertGreaterEqual(label.width(), label.sizeHint().width(),
+                                    (tag, label.text()))
+        for cap in caps:
+            self.assertTrue(cap.isVisible(), tag)
+            self.assertGreaterEqual(cap.width(), cap.sizeHint().width(), tag)
+        self.assertGreaterEqual(win.chip_box.height(),
+                                win.chip_box.heightForWidth(win.chip_box.width()), tag)
+
+    def test_header_strip_shows_every_key_without_clipping(self) -> None:
         win = self.make()
         win.show_initial()
         self.pump(5)
-        for width in (1040, 1240, 1600):
+        self.assertEqual(win.chip_box.cap_text("preview"), "F2")
+        labels = [lab.text() for lab in win.chip_box.findChildren(QLabel)
+                  if lab.objectName() == "hint"]
+        self.assertIn("Preview", labels)                       # the user can see what F2 does
+        for width in (1040, 1240, 1400, 1600):
             win.resize(width, 800)
             self.pump(5)
-            left = win.chip_box.mapTo(win, QPoint(0, 0)).x()
-            right = win.chip_box.mapTo(win, QPoint(win.chip_box.width(), 0)).x()
-            self.assertTrue(win.chip_box.isVisible(), width)
-            self.assertGreaterEqual(left, 0, width)
-            self.assertLessEqual(right, win.width(), width)
+            self._assert_header_strip_fits(win, width)
+        try:
+            for scale, size in ((1.25, (1600, 900)), (2.0, (1800, 1000))):
+                manager.configure(scale=scale)
+                win.resize(*size)
+                self.pump(8)
+                self._assert_header_strip_fits(win, (scale, win.width()))
+        finally:
+            manager.configure(scale=1.0)
+        try:
+            win.set_hotkey_preset(True)                         # longer Ctrl+Alt caps still wrap
+            win.resize(1400, 800)
+            self.pump(8)
+            self._assert_header_strip_fits(win, "safe preset")
+            self.assertEqual(win.chip_box.cap_text("preview"), "Ctrl+Alt+F2")
+        finally:
+            win.set_hotkey_preset(False)
 
     def test_play_side_panel_does_not_crop_its_cards(self) -> None:
         # Long values used to widen the drawer cards past its viewport, so the
@@ -2058,6 +2099,85 @@ class WindowShellTests(WindowTestCase):
         self.assertEqual(changes, [])
         win._on_theme_clicked("Aurora")                        # a real visual change still relayouts
         self.assertTrue(changes)
+
+    def test_the_window_fills_its_own_theme_background(self) -> None:
+        wrong = QPalette()
+        wrong.setColor(QPalette.ColorRole.Window, QColor("#ff00ff"))   # prove the window fixes it
+        QApplication.instance().setPalette(wrong)
+        win = self.make()
+        app = QApplication.instance()
+        self.assertEqual(app.palette().color(QPalette.ColorRole.Window).name(), manager.palette.bg)
+        self.assertEqual(app.palette().color(QPalette.ColorRole.Base).name(), manager.palette.raised)
+        for widget in (win.centralWidget(), win.stack, win.sidebar):
+            self.assertTrue(widget.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent), widget)
+        img = win.grab().toImage()
+        holes = [(x, y) for x in range(3, img.width(), 29) for y in range(3, img.height(), 29)
+                 if (img.pixel(x, y) & 0x00FFFFFF) == 0]      # an opaque root never leaves black
+        self.assertEqual(holes, [])
+        win._on_theme_clicked("Daylight")                    # a light skin follows too
+        self.assertTrue(manager.palette.light)
+        self.assertEqual(app.palette().color(QPalette.ColorRole.Window).name(), manager.palette.bg)
+        self.assertEqual(app.palette().color(QPalette.ColorRole.WindowText).name(), manager.palette.text)
+
+    def test_top_window_switch_does_not_show_a_hidden_window(self) -> None:
+        win = self.make()
+        self.assertFalse(win.isVisible())
+        win.top_btn.setChecked(True)
+        self.assertTrue(win._topmost)
+        self.assertFalse(win.isVisible())       # no show() -> no native window is recreated
+        win.top_btn.setChecked(False)
+        self.assertFalse(win._topmost)
+
+    def test_the_sheet_card_tabs_keep_their_own_background(self) -> None:
+        host = TabHost()
+        self.addCleanup(host.deleteLater)
+        self.assertFalse(host._stack.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent))
+        host.addTab(QWidget(), "one")
+        host.resize(300, 200)
+        host.show()
+        self.assertFalse(host._stack.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent))
+
+    def test_a_page_switch_does_not_repaint_the_whole_window(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.pump(6)
+        paints: list = []
+
+        class Watch(QObject):
+            def eventFilter(self, obj, event):
+                if obj is win and event.type() == QEvent.Type.Paint:
+                    paints.append(event.rect())
+                return False
+
+        watcher = Watch()
+        win.installEventFilter(watcher)
+        self.addCleanup(win.removeEventFilter, watcher)
+        win.show_page(1)
+        self.pump(6)
+        self.assertEqual(paints, [], paints)                 # the opaque root stops it here
+
+    def test_turning_animations_off_mid_crossfade_does_not_repaint_the_window(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.motion_check.setChecked(True)
+        self.pump()
+        crossfade(win.centralWidget(), lambda: None)         # the full-window snapshot overlay
+        self.assertIsNotNone(getattr(win.centralWidget(), "_fade_overlay", None))
+        paints: list = []
+
+        class Watch(QObject):
+            def eventFilter(self, obj, event):
+                if obj is win and event.type() == QEvent.Type.Paint:
+                    paints.append(event.rect())
+                return False
+
+        watcher = Watch()
+        win.installEventFilter(watcher)
+        self.addCleanup(win.removeEventFilter, watcher)
+        win.motion_check.setChecked(False)                   # lands the crossfade at once
+        self.pump(6)
+        self.assertIsNone(getattr(win.centralWidget(), "_fade_overlay", None))
+        self.assertEqual(paints, [], paints)
 
     def test_turning_animations_off_stops_a_running_fade(self) -> None:
         win = self.make()

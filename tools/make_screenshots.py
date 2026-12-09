@@ -1,8 +1,11 @@
-"""Render the README screenshots from the real window, offscreen.
+"""Render quick offscreen previews of the Play and Library pages.
 
-``py -3.13 tools/make_screenshots.py`` writes ``docs/screenshot.png`` (Play page)
-and ``docs/screenshot-library.png``. Nothing is typed into any window: the engine
-uses ``RecordingInput`` and the data folder is a throw-away copy of the demos.
+``py -3.13 tools/make_screenshots.py [outdir]`` writes ``screenshot.png`` (Play
+page) and ``screenshot-library.png`` to ``outdir``, or to a temporary folder.
+These are for layout checks only: offscreen text can miss the real font, so the
+README screenshots in ``docs/`` are captured from a real window and this script
+never writes there. Nothing is typed into any window: the engine uses
+``RecordingInput`` and the data folder is a throw-away copy of the demos.
 """
 
 from __future__ import annotations
@@ -58,8 +61,11 @@ def main() -> int:
     win._recalc_stats()
     app.processEvents()
 
-    out = ROOT / "docs"
-    out.mkdir(exist_ok=True)
+    if len(sys.argv) > 1:
+        out = Path(sys.argv[1])
+    else:
+        out = Path(tempfile.mkdtemp(prefix="autopiano-shots-out-"))
+    out.mkdir(parents=True, exist_ok=True)
     win.show_page(0)
     app.processEvents()
     win.grab().save(str(out / "screenshot.png"))
@@ -71,6 +77,7 @@ def main() -> int:
     patch.stop()
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"wrote {out / 'screenshot.png'} and {out / 'screenshot-library.png'}")
+    print("offscreen preview only; the docs/ images come from a real window")
     del app
     return 0
 

@@ -11,16 +11,13 @@ a preview synth, 33 themes, a library with setlists and version history, MIDI im
 [![Security policy](https://img.shields.io/badge/security-policy-2ea043)](SECURITY.md)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
-![The Play page, showing the sheet editor, transport and Song/Tempo panel](docs/screenshot.png)
+<a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="The Play page in V1.4: the sheet editor, the transport and the Song card"></a>
 
 ## Watch the walkthrough
 
 ▶ **[I Made an Auto Piano for Roblox (It Works)](https://www.youtube.com/watch?v=KmBkpFZTMXY)** -
 12 minutes, recorded on v1.3.5: install, the Play page, MIDI import, Preview with the metronome,
 themes and the HUD.
-
-> **V1.4 is in testing.** This checkout is the V1.4 build with the new themes and polish; the download
-> links below still point at the published V1.3.6 release until V1.4 ships.
 
 ## Download and install (no Python needed)
 
@@ -68,6 +65,26 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
    *Play the demo* only makes sound (Preview); it never sends a key to your own window.
 6. Press **Play** (or F4) after clicking into your game. **Stop** is F5, **Panic** is F6.
 
+## A look around
+
+Five pages, one window. These screenshots are from V1.4 with the Stealth theme.
+
+<p>
+  <a href="docs/screenshot-library.png"><img src="docs/screenshot-library.png" width="49%" alt="The Library page, with songs, queue and setlists"></a>
+  <a href="docs/screenshot-studio.png"><img src="docs/screenshot-studio.png" width="49%" alt="The Studio page, with humanize, pitch, chords and Preview"></a>
+</p>
+
+**Library** (left) and **Studio** (right): search, favorites, categories, queue and setlists; humanize,
+pitch, chords and Preview.
+
+<p>
+  <a href="docs/screenshot-appearance.png"><img src="docs/screenshot-appearance.png" width="49%" alt="The Appearance page, with the built-in themes and the layout modes"></a>
+  <a href="docs/screenshot-hotkeys.png"><img src="docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page, with every hotkey and the safe preset"></a>
+</p>
+
+**Appearance** (left) and **Hotkeys** (right): 33 built-in themes plus your own, layout modes and the
+HUD; every hotkey, including F2 Preview and the safe Ctrl+Alt+F2-F10 preset.
+
 ## 60-second quick start
 
 1. **Open the songs folder** from the welcome (or the Song card) and drop your `.txt` sheets in.
@@ -81,7 +98,8 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 3. Click **Pick window** on the Game card and choose your game by part of its title.
 4. Click into the game, then press **F4** (Play). A 3-2-1 count-in gives you time to switch windows.
 5. **F5** stops; **F6** (Panic) stops instantly and releases every key.
-6. **F7** shows the HUD overlay, **F9** cycles themes, **F10** moves the HUD.
+6. **F2** turns Preview (the sheet through your speakers) on or off, **F7** shows the HUD overlay,
+   **F9** cycles themes, **F10** moves the HUD.
 7. Press **Save a copy** before editing a song you care about; the original is never touched.
 8. Everything is stored in `%LOCALAPPDATA%\AutoPianoStudio` - the Song card opens it.
 
@@ -92,6 +110,7 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 | F4 | Play |
 | F5 | Stop |
 | F3 | Pause / Resume |
+| F2 | Preview through the speakers (no key is sent; stops a playing run first) |
 | F6 | Panic stop (stops at once and releases every key) |
 | F7 | Show / hide the HUD overlay |
 | F8 | Suspend / resume all hotkeys (F8 itself stays active) |
@@ -102,7 +121,7 @@ Every hotkey can be changed on the **Hotkeys** page (press *Change*, then the ne
 **F1-F24 only**, because the piano plays letters and digits as notes: a letter hotkey would take that
 note from the game. Bindings are saved in `autopiano_settings.ini` and re-registered at once.
 
-If a game uses F3-F10 itself, turn on the **Safe (Ctrl+Alt+F3-F10)** preset on the Hotkeys page. It is
+If a game uses F2-F10 itself, turn on the **Safe (Ctrl+Alt+F2-F10)** preset on the Hotkeys page. It is
 opt-in and keeps its own bindings, so your F-key layout is never changed silently.
 
 ## Where your files live
@@ -189,8 +208,6 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
   borderless. Exclusive fullscreen hides every overlay.
 
 ## Features
-
-![The Library page, with demo songs grouped by category](docs/screenshot-library.png)
 
 * **Sidebar pages:** Play, Library, Studio (humanize + DSP rack), Appearance, Hotkeys. Each page
   states what it is for under its title, and the hotkey hints sit in one compact header strip.

@@ -20,13 +20,14 @@ SAFE_MODS = MOD_CONTROL | MOD_ALT
 SAFE_PREFIX = "Ctrl+Alt+"
 PRESETS = ("default", "safe")
 PRESET_LABELS = {"default": "F1-F24 only (default)",
-                 "safe": "Safe: Ctrl+Alt+F3-F10 (for games that use F-keys)"}
+                 "safe": "Safe: Ctrl+Alt+F2-F10 (for games that use F-keys)"}
 
 #: Every rebindable action, its default key and what it does (the Hotkeys page shows these).
 DEFAULTS: dict[str, str] = {
     "play": "F4",
     "stop": "F5",
     "pause": "F3",
+    "preview": "F2",
     "hud": "F7",
     "suspend": "F8",
     "theme": "F9",
@@ -38,6 +39,7 @@ ACTION_LABELS: dict[str, str] = {
     "play": "Play",
     "stop": "Stop",
     "pause": "Pause / resume",
+    "preview": "Preview through the speakers",
     "hud": "Show / hide HUD",
     "suspend": "Suspend hotkeys",
     "theme": "Cycle theme",
@@ -49,8 +51,9 @@ ACTION_HINTS: dict[str, str] = {
     "play": "Starts the active sheet, even while the game has focus.",
     "stop": "Stops playback and releases every key.",
     "pause": "Pauses playback; press again to continue.",
+    "preview": "Turns the preview sound on or off; a playing run stops first, so no key can change hands mid-step.",
     "hud": "Turns the HUD overlay on or off without leaving the game.",
-    "suspend": "Turns F3\u2013F7, F9 and F10 off so a game can use them; this one keeps working.",
+    "suspend": "Turns F2\u2013F7, F9 and F10 off so a game can use them; this one keeps working.",
     "theme": "Switches to the next theme, including your own.",
     "panic": "Stops instantly and lets go of every key (use it if something is stuck).",
     "hud_edit": "Turns the HUD's drag-to-move / drag-to-resize mode on or off.",

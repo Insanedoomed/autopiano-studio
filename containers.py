@@ -311,6 +311,7 @@ class Sidebar(QWidget, _StyledMixin):
         self._expanded = True
         self._pages: list[NavButton] = []
         self._current = -1
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)  # fills its own rail
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self._lay = QVBoxLayout(self)
         manager.spaced(self._lay, (1, 1, 1, 1.5), 0.5)
@@ -447,10 +448,23 @@ class Sidebar(QWidget, _StyledMixin):
 class PageStack(QStackedWidget):
     """``QStackedWidget`` that fades the incoming page in."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, opaque: bool = False) -> None:
         super().__init__(parent)
+        self._opaque = bool(opaque)
+        if self._opaque:
+            # The main page area fills itself. Without this its pages are
+            # transparent, so every page switch dirtied the whole window - the
+            # full repaint that showed as a white flash when animations were off.
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self._fx_anim: QPropertyAnimation | None = None
         self._fx_page: QWidget | None = None
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if self._opaque:
+            p = QPainter(self)
+            p.fillRect(event.rect(), qc(manager.palette.bg))
+            p.end()
+        super().paintEvent(event)
 
     def _finish_fade(self) -> None:
         if self._fx_anim is not None:

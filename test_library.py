@@ -1514,8 +1514,9 @@ class HudHotkeyTests(WindowCase):
     def test_hotkey_table_has_f7_and_no_clashes(self) -> None:
         import main as M
         self.assertEqual(M.HOTKEYS["hud"], 0x76)                       # VK_F7
-        self.assertEqual(sorted(M.HOTKEYS), ["hud", "hud_edit", "panic", "pause", "play", "stop",
-                                           "suspend", "theme"])
+        self.assertEqual(sorted(M.HOTKEYS), ["hud", "hud_edit", "panic", "pause", "play", "preview",
+                                           "stop", "suspend", "theme"])
+        self.assertEqual(M.HOTKEYS["preview"], 0x71)                   # VK_F2
         self.assertEqual(len(set(M.HOTKEYS.values())), len(M.HOTKEYS))
         self.assertEqual(M.HOTKEYS["pause"], 0x72)                     # the V1 keys did not move
         self.assertEqual((M.HOTKEYS["play"], M.HOTKEYS["stop"], M.HOTKEYS["suspend"], M.HOTKEYS["theme"]),
@@ -1525,8 +1526,12 @@ class HudHotkeyTests(WindowCase):
     def test_f7_is_listed_in_the_header_and_on_the_hotkeys_page(self) -> None:
         import hotkey_ui
         self.assertIn(("F7", "HUD"), self.U.HEADER_KEYS)
+        self.assertIn(("F2", "Preview"), self.U.HEADER_KEYS)
+        for (cap, _label), action in zip(self.U.HEADER_KEYS, self.U.HEADER_ACTIONS):
+            self.assertEqual(cap, hotkey_ui.DEFAULTS[action])       # one key list, no drift
         self.assertEqual(hotkey_ui.DEFAULTS["hud"], "F7")            # the editable rows show it
-        self.assertIn("F7", hotkey_ui.ACTION_HINTS["suspend"])
+        self.assertIn("F7", hotkey_ui.ACTION_HINTS["suspend"])        # still named in the range
+        self.assertEqual(hotkey_ui.DEFAULTS["preview"], "F2")
 
     def test_startup_file_is_shipped_and_launches_main(self) -> None:
         bat = Path(__file__).resolve().parent / "Start AutoPiano.bat"
