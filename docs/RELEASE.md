@@ -1,9 +1,9 @@
 # Publishing a release
 
 The repository is live at <https://github.com/Insanedoomed/autopiano-studio>. V1.5 (tag `v1.5`)
-is the next release this checklist publishes. V1.4 is published and is the current latest release,
-so `/releases/latest` opens it. CI builds every `v*` tag into a published release with the files
-attached; review it afterwards and edit the page if something is off.
+is published. V1.5 is the current latest release, so `/releases/latest` opens it. CI builds every
+`v*` tag into a published release with the files attached; review it afterwards and edit the page
+if something is off.
 
 ## 1. The repository and the version
 
