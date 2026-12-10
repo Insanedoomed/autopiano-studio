@@ -75,6 +75,9 @@
   score) with no Qt, and `practice_ui.py` holds the page and the painted keyboard. The game HUD lives
   in `practice_hud.py` and its key reader in `practice_global.py`. `test_practice.py` covers the
   model, keyboard and key reader; the window tests drive a whole pass and the overlay.
+* **Every old version stays downloadable.** `docs/VERSIONS.md` lists every published release with
+  its setup, portable zip, single file, SHA-256 and source. The README, `INSTALL.md` and the V1.5
+  release notes link to it.
 
 ## V1.4 - 2026-12-09
 

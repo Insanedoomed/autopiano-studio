@@ -115,7 +115,8 @@ upload can start.
 
 Use `docs/release-notes-v1.5.md` as the notes for V1.5; a new tag without a matching file gets GitHub's
 generated notes. Review the release at *Releases* afterwards; the attached `SHA256SUMS.txt` has the
-final checksums.
+final checksums. Then add the new version to `docs/VERSIONS.md` and commit it. Never delete an older
+release, tag or asset: every previous version must stay downloadable.
 
 The release is published directly, not saved as a draft: a `--draft` release for an existing tag can come
 back internally untagged, and publishing it later invents a second tag (that is how 3.0.0 and 3.0.1 both

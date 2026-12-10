@@ -30,6 +30,8 @@ themes and the HUD.
 &nbsp;·&nbsp;
 [all releases](https://github.com/Insanedoomed/autopiano-studio/releases)
 
+Every older version keeps its installers and source code. See **[Version history](docs/VERSIONS.md)**.
+
 The installer is per-user: no administrator prompt. It installs the app under
 `%LOCALAPPDATA%\Programs\Auto Piano Studio` and creates a **Desktop shortcut** and a **Start Menu**
 entry. Keep *Create a desktop shortcut* ticked during setup, then just double-click the shortcut.

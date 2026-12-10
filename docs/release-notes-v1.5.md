@@ -81,6 +81,9 @@ confirm you are running this build.
   <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-hotkeys.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page: every global hotkey and the safe preset"></a>
 </p>
 
+Older versions and their installers stay available in the
+[version history](https://github.com/Insanedoomed/autopiano-studio/blob/main/docs/VERSIONS.md).
+
 ## Download
 
 | File | What it is |

@@ -10,6 +10,8 @@
 5. Double-click the new **Auto Piano Studio** shortcut on your Desktop. (The installer also adds a
    Start Menu entry and can launch the app for you.)
 
+Every older version keeps its installers too. See [Version history](docs/VERSIONS.md).
+
 The installer is **per-user**: it needs no administrator prompt and puts the program in
 `%LOCALAPPDATA%\Programs\Auto Piano Studio`. Your songs and settings stay in
 `%LOCALAPPDATA%\AutoPianoStudio`, so installing, updating or uninstalling the program never deletes
