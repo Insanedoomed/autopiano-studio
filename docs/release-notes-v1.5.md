@@ -65,6 +65,22 @@ confirm you are running this build.
   assigned to a global action, so the game's own F11 is not touched. **Esc** returns at the old
   size; a maximized window comes back maximized.
 
+## More screenshots
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot.png" width="49%" alt="The Play page: sheet editor, transport and Song card"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-library.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-library.png" width="49%" alt="The Library page: songs, queue and setlists"></a>
+</p>
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-studio.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-studio.png" width="49%" alt="The Studio page: humanize, pitch, chords and Preview"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-appearance.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-appearance.png" width="49%" alt="The Appearance page: themes, layout and the HUD"></a>
+</p>
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-hotkeys.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/v1.5/docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page: every global hotkey and the safe preset"></a>
+</p>
+
 ## Download
 
 | File | What it is |
