@@ -117,6 +117,7 @@ def _qt_check(folder: Path) -> str:
     backend = eng.RecordingInput()
     engine, _hud, window = main_mod.build_app(backend, None, safe_mode=True, folder=folder)
     assert window is not None
+    assert not window.windowIcon().isNull(), "the themed window icon was not set"
     assert str(window._folder) == str(folder), window._folder
     window.close()
     app.processEvents()

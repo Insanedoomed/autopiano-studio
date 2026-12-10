@@ -270,6 +270,15 @@ class Prefs:
     def notation_spaces(self, on: bool) -> None:
         self._s.setValue("notation/spaces_separate", bool(on))
 
+    @property
+    def notation_dash(self) -> bool:
+        """A dash is a rest step instead of the '-' key; on by default."""
+        return as_bool(self._s.value("notation/dash_rest", True), True)
+
+    @notation_dash.setter
+    def notation_dash(self, on: bool) -> None:
+        self._s.setValue("notation/dash_rest", bool(on))
+
     # ---- small generic helpers (Phase 3 features keep their settings here) ----
 
     def flag(self, key: str, default: bool = False) -> bool:

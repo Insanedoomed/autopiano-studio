@@ -52,6 +52,10 @@ class HotkeyNameTests(unittest.TestCase):
         cleaned = H.cleaned({"play": "f9", "stop": "Q4", "pause": "", "theme": None})
         self.assertEqual(cleaned, {"play": "F9"})
 
+    def test_plain_f11_is_kept_for_the_window_not_a_global_action(self) -> None:
+        cleaned = H.cleaned({"play": "F11", "stop": "Ctrl+Alt+F11"})
+        self.assertEqual(cleaned, {"stop": "Ctrl+Alt+F11"})
+
     def test_the_defaults_are_nine_distinct_f_keys(self) -> None:
         self.assertEqual(len(H.DEFAULTS), 9)
         self.assertEqual({H.parse_key(text) for text in H.DEFAULTS.values()},
@@ -78,14 +82,23 @@ class HotkeyNameTests(unittest.TestCase):
 
     def test_the_manager_queues_runtime_bindings_and_keeps_them(self) -> None:
         import main as MAIN
-        manager = MAIN.HotkeyManager({"play": H.parse_key("F11")})
-        self.assertEqual((manager._vk["play"], manager._vk["stop"]), (0x7A, 0x74))
+        manager = MAIN.HotkeyManager({"play": H.parse_key("F12")})
+        self.assertEqual((manager._vk["play"], manager._vk["stop"]), (0x7B, 0x74))
         self.assertEqual(len(manager._ids), len(H.DEFAULTS))
-        manager.set_bindings({"play": H.parse_key("F12"), "stop": 0})  # 0 is ignored
-        self.assertEqual(manager._pending, {"play": (0, 0x7B)})        # (modifiers, virtual key)
+        manager.set_bindings({"play": H.parse_key("F13"), "stop": 0})  # 0 is ignored
+        self.assertEqual(manager._pending, {"play": (0, 0x7C)})        # (modifiers, virtual key)
         manager.set_bindings({"hud": (H.SAFE_MODS, H.parse_key("F7"))})  # Ctrl+Alt+F7
         self.assertEqual(manager._pending, {"hud": (H.SAFE_MODS, 0x76)})
         self.assertIsNone(manager._thread)                             # nothing was registered
+
+    def test_the_manager_never_takes_plain_f11(self) -> None:
+        import main as MAIN
+        manager = MAIN.HotkeyManager({"play": H.parse_key("F11")})
+        self.assertEqual(manager._vk["play"], H.parse_key("F4"))      # the default stays
+        manager.set_bindings({"play": H.parse_key("F11")})
+        self.assertEqual(manager._pending, {})
+        manager.set_bindings({"play": (H.SAFE_MODS, H.parse_key("F11"))})
+        self.assertEqual(manager._pending, {"play": (H.SAFE_MODS, 0x7A)})
 
 
 # --------------------------------------------------------------------------
@@ -700,6 +713,27 @@ class WindowPhase3Tests(base.WindowTestCase):
             self.assertTrue(win.preview_check.isChecked())
             self.assertTrue(switch.use_preview)
             win.on_hotkey("preview")
+            self.assertFalse(win.preview_check.isChecked())
+            self.assertFalse(switch.use_preview)
+        finally:
+            win._audio = None
+            win._switch = None
+
+    def test_a_header_preview_cap_clicks_like_the_preview_key(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        win.show_initial()
+        self.pump(3)
+        fake = _FakeAudio()
+        switch = SimpleNamespace(use_preview=False)
+        win._audio, win._switch = fake, switch
+        try:
+            QTest.mouseClick(win.chip_box._items["preview"], Qt.MouseButton.LeftButton)
+            self.pump()
+            self.assertTrue(win.preview_check.isChecked())
+            self.assertTrue(switch.use_preview)
+            QTest.mouseClick(win.chip_box._items["preview"], Qt.MouseButton.LeftButton)
+            self.pump()
             self.assertFalse(win.preview_check.isChecked())
             self.assertFalse(switch.use_preview)
         finally:

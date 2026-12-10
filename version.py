@@ -15,11 +15,11 @@ import re
 
 #: What people read. Every window, the About box, ``--version``, the crash log
 #: and the .exe's Properties all show this string.
-__version__ = "V1.4"
+__version__ = "V1.5"
 
 #: Distinguishes same-version rebuilds in the About box. Bump for a new build of
 #: the same release (the public version stays ``__version__``).
-BUILD = "2026-12-09.6"
+BUILD = "2026-12-10.10"
 
 #: Owner / publisher of the app (shown in the About box and in the .exe's
 #: Properties > Details as the company name).

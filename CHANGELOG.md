@@ -1,5 +1,81 @@
 # Changelog
 
+## V1.5 - 2026-12-10
+
+### Practice mode: the sheet becomes a lesson
+
+* **A sixth page, Practice.** Paste a sheet into its editor, press **Practice** on the Play page to
+  send the active sheet there, or load a song from the Library. A 61-key piano shows the next key or
+  chord, and the app waits for you: there is no timer and no rush. A chord is done when every key in
+  it has been pressed once, in any order. A wrong key turns red and is counted, but the cursor stays
+  on the step until it is right.
+* **Practice is easier to read.** The keyboard is taller, the current note is a large prompt, and
+  the keys to press sit beside it as key caps. The sheet card is compact and the score, range and aid
+  cards form a side column, so the whole lesson fits one screen on a normal window.
+* **Load a Library song without pasting.** **Library** on the Practice page opens a searchable
+  picker; the Practice button on the Library page, and **Practice** in its context menu, do the same
+  for the selected song. The source line names the song, and the Play editor is not changed.
+* **Practice over a real game.** Turn on **Practice over the game** to show a small always-on-top
+  Practice HUD with the next note, the remaining keys and the score. The app reads the physical keys
+  with `GetAsyncKeyState` through `practice_global.py`, so the game keeps the focus and the HUD can
+  sit over Roblox; no key is sent. Pick the game window on Practice with **Game** (or on Play with
+  **Pick window**); keys are read only while that window is in front, so typing in another app does
+  not score. Use windowed or borderless mode (exclusive fullscreen hides every overlay), and start the
+  app as administrator if the game runs elevated. The overlay is click-through until **Move HUD** is
+  pressed, and its position is remembered.
+* **It teaches the key, not only the song.** The prompt names every note (C4, E4, G4 ...) and the
+  computer keys to press (t, o ...; a black key says Shift+C or Shift+1). A lit white key also writes
+  its note name on the key. **Listen** plays the step through the Preview synth, so the learner hears
+  the target before playing it. Rests are skipped, so a sheet pasted from a site works as it is, and
+  `/` bar lines are ignored like everywhere else.
+* **Practice is audible.** Every key you press sounds through the Preview synth, not only the right
+  ones; a wrong or repeated key is softer, so you hear what you played. In free play, the computer
+  key you pressed shows as a key cap right above the piano, and the key on screen moves down and
+  lights up while it sounds. The same piano also plays any key before a pass
+  starts or after it ends, so the page works as an instrument on its own. You
+  can click a key on the on-screen piano to play and score it. There is no separate sound switch:
+  Volume 0 is silent. The audio output opens when the pass starts. A **Volume** slider with a
+  percentage and a **Test sound** button sit in Learning aids, and the slider uses the same level as
+  Studio. If Practice is silent, the aids card says when Volume is 0 or the audio output failed. It
+  cannot detect a Windows mute or a wrong output device, so its test message also says to check
+  those.
+* **Practice one hard part.** **Practice range** takes a first and last practice step. Step numbers
+  count notes only (rests are not steps), so the same passage can repeat on its own without
+  restarting the whole song. **Skip step** moves on without counting a mistake; **Restart** starts
+  the range again and clears the score.
+* **Progress you can read.** The page shows the step, accuracy, current streak and best streak, plus
+  how many steps are done, how many keys were wrong and how many steps were skipped. The summary at
+  the end repeats the pass in one line.
+* **Learning aids, remembered between launches.** Listen to each new step automatically, and show
+  or hide the note names. The switches live in
+  `autopiano_settings.ini` under `practice/`; the volume uses `audio/volume`, the same key as Studio.
+* **Nothing is sent to the game.** Every practice key is local to the Practice page; it never uses
+  `SendInput`. In game mode the app only reads the keys. Starting practice stops a run that is already
+  playing, so the game cannot receive practice notes. The piano stays white and black in every theme,
+  so the keys never disappear into a skin.
+* **Every header key is a button.** Clicking an F-key cap in the header strip now does the same as
+  the key itself. This fixes **F2** Preview: the cap used to be a hint only, so clicking it did
+  nothing.
+* **A dash is a rest by default.** **Treat '-' as a rest** now starts on and is remembered, so a dash
+  waits for a step instead of pressing the `-` key. Turn it off on the Play page if a sheet really
+  needs that key.
+* **A finished window frame.** The title bar draws the app mark in the active theme's colours,
+  so it matches the sidebar and changes with F9; on Windows 11 the caption follows the theme
+  too. The native frame stays: dragging, resizing, Aero Snap, Snap Layouts and the window menu
+  keep working. The header strip now ends with a clickable **F11 Full screen** cap. The key
+  works while this window has the focus, and plain F11 cannot be assigned to a global action, so
+  the game's own F11 is not touched. **Esc** returns the window at its old size; a maximized
+  window comes back maximized.
+* **Smaller fixes.** Practice keeps its sheet text when a Library song is loaded, the picker filters
+  as you type, the game HUD hides when the pass stops or the page is left, and the practice overlay
+  is closed with the window.
+* **New screenshots.** The README and the V1.5 release notes show real captures of all six pages
+  and the whole window in the Stealth theme, with the theme-coloured title-bar icon and F11 cap.
+* **One model, one page, one test file.** `practice.py` holds the lesson (steps, ranges, chords,
+  score) with no Qt, and `practice_ui.py` holds the page and the painted keyboard. The game HUD lives
+  in `practice_hud.py` and its key reader in `practice_global.py`. `test_practice.py` covers the
+  model, keyboard and key reader; the window tests drive a whole pass and the overlay.
+
 ## V1.4 - 2026-12-09
 
 ### A calmer, sharper studio, and six new themes

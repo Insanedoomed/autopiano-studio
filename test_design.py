@@ -22,16 +22,18 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QPalette, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QFontDatabase, QKeyEvent, QPalette, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 import engine as eng
 import hud_layout as HL
 import layout_modes as LM
+import hotkey_ui
 import storage
 import themes as T
 import tokens as K
+import win_chrome
 from containers import Card, FlowLayout, Ruler, Sidebar, TabHost, ThemeGrid, crossfade, ruler_position
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
@@ -1087,15 +1089,145 @@ class MiniPlayerRestoreTests(WindowTestCase):
         self.assertTrue(again.isMaximized())
 
 
+class TitleBarTests(unittest.TestCase):
+    """The Windows colour order for the themed title bar."""
+
+    def test_colorref_uses_windows_byte_order(self) -> None:
+        self.assertEqual(win_chrome._colorref("#112233"), 0x00332211)
+
+
+class ThemedIconTests(WindowTestCase):
+    """The title-bar icon is the app mark drawn in the active theme colours."""
+
+    def test_the_window_icon_matches_the_theme(self) -> None:
+        win = self.make(appearance__theme="Stealth")
+        self.assertFalse(win.windowIcon().isNull())
+        sizes = {(s.width(), s.height()) for s in win.windowIcon().availableSizes()}
+        self.assertIn((16, 16), sizes)
+        self.assertIn((32, 32), sizes)
+        before = win.windowIcon().pixmap(32).toImage()
+        win._on_theme_clicked("Synthwave")
+        after = win.windowIcon().pixmap(32).toImage()
+        self.assertFalse(after.isNull())
+        self.assertNotEqual(before.pixelColor(6, 6), after.pixelColor(6, 6))
+
+
+class FullscreenTests(WindowTestCase):
+    """F11 uses the whole screen without losing the window's own size."""
+
+    def test_the_header_f11_cap_toggles_full_screen(self) -> None:
+        win = self.make()
+        win.show()
+        win.activateWindow()
+        self.pump()
+        self.assertEqual(win.chip_box.cap_text("fullscreen"), hotkey_ui.FULLSCREEN_KEY)
+        QTest.mouseClick(win.chip_box._items["fullscreen"], Qt.MouseButton.LeftButton)
+        self.pump()
+        self.assertTrue(win.isFullScreen())
+        QTest.mouseClick(win.chip_box._items["fullscreen"], Qt.MouseButton.LeftButton)
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+
+    def test_the_f11_key_is_bound(self) -> None:
+        win = self.make()
+        win.show()
+        win.activateWindow()
+        self.pump()
+        QTest.keyClick(win, Qt.Key.Key_F11)
+        self.pump()
+        self.assertTrue(win.isFullScreen())
+        QTest.keyClick(win, Qt.Key.Key_F11)
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+
+    def test_f11_enters_and_leaves_full_screen(self) -> None:
+        win = self.make()
+        win.show()
+        self.pump()
+        win.toggle_fullscreen()
+        self.pump()
+        self.assertTrue(win.isFullScreen())
+        win.toggle_fullscreen()
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+        self.assertTrue(win.isVisible())
+
+    def test_esc_leaves_full_screen(self) -> None:
+        win = self.make()
+        win.show()
+        self.pump()
+        win.toggle_fullscreen()
+        self.pump()
+        win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape,
+                                    Qt.KeyboardModifier.NoModifier))
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+
+    def test_a_maximized_window_returns_maximized(self) -> None:
+        win = self.make()
+        win.showMaximized()
+        self.pump()
+        win.toggle_fullscreen()
+        self.pump()
+        win.toggle_fullscreen()
+        self.pump()
+        self.assertTrue(win.isMaximized())
+
+    def test_going_to_the_mini_player_leaves_full_screen(self) -> None:
+        win = self.make()
+        win.show()
+        self.pump()
+        win.toggle_fullscreen()
+        self.pump()
+        win.set_layout_mode("mini")
+        self.pump()
+        win.leave_mini()
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+        self.assertTrue(win.isVisible())
+
+    def test_a_scale_change_keeps_full_screen(self) -> None:
+        win = self.make()
+        win.resize(1200, 800)
+        win.show()
+        self.pump()
+        win._save_window_geometry()
+        size = win._prefs.window_size(win._layout_mode)
+        win.toggle_fullscreen()
+        self.pump()
+        win.apply_scale(1.25)
+        self.pump()
+        self.assertTrue(win.isFullScreen())
+        win._save_window_geometry()
+        self.assertEqual(win._prefs.window_size(win._layout_mode), size)
+        win.leave_fullscreen()
+        self.pump()
+        self.assertFalse(win.isFullScreen())
+        self.assertTrue(win.isVisible())
+
+    def test_full_screen_does_not_overwrite_the_window_size(self) -> None:
+        win = self.make()
+        win.resize(1100, 760)
+        win.show()
+        self.pump()
+        win._save_window_geometry()
+        size = win._prefs.window_size(win._layout_mode)
+        win.toggle_fullscreen()
+        self.pump()
+        win._save_window_geometry()
+        self.assertEqual(win._prefs.window_size(win._layout_mode), size)
+
+
 class WindowV1CompatibilityTests(WindowTestCase):
     def test_defaults_give_the_same_play_settings_as_v1(self) -> None:
+        """Every V1 default is unchanged; a dash is now a rest on purpose (V1.5)."""
         win = self.make()
         st = win._settings_from_ui()
         self.assertEqual((st.delay_ms, st.speed, st.humanize_on, st.humanize_ms, st.strum_on, st.strum_ms,
                           st.fatigue_on, st.sustain, st.arpeggio, st.polyphony, st.invert_case,
                           st.transpose_octaves, st.dash_is_rest, st.loop_start_pct, st.loop_end_pct,
                           st.tempo_exact),
-                         (120, 1.0, True, 15, True, 10, True, False, False, 8, False, 0, False, 0.0, 100.0,
+                         (120, 1.0, True, 15, True, 10, True, False, False, 8, False, 0, True, 0.0, 100.0,
                           False))
 
     def test_every_v1_control_still_exists_under_its_old_name(self) -> None:
@@ -1564,11 +1696,12 @@ class WindowV1CompatibilityTests(WindowTestCase):
 
 
 class WindowShellTests(WindowTestCase):
-    def test_five_pages_switch_with_the_sidebar(self) -> None:
+    def test_six_pages_switch_with_the_sidebar(self) -> None:
         win = self.make()
         win.show_initial()
-        self.assertEqual(win.stack.count(), 5)
-        for i, title in enumerate(("Play", "Library", "Studio", "Appearance", "Hotkeys")):
+        self.assertEqual(win.stack.count(), 6)
+        for i, title in enumerate(("Play", "Practice", "Library", "Studio", "Appearance",
+                                   "Hotkeys")):
             win.show_page(i)
             self.pump()
             self.assertEqual(win.stack.currentIndex(), i)
@@ -1686,9 +1819,9 @@ class WindowShellTests(WindowTestCase):
         # it belongs with the other sound settings on the Studio page.
         win = self.make()
         win.show_initial()
-        win.show_page(2)
+        win.show_page(3)
         self.pump(5)
-        studio = win.stack.widget(2)
+        studio = win.stack.widget(3)
         for control in (win.preview_check, win.metro_check, win.count_check, win.volume_slider):
             self.assertTrue(studio.isAncestorOf(control))
             self.assertTrue(control.isVisible())
@@ -1700,7 +1833,7 @@ class WindowShellTests(WindowTestCase):
         # clipped the Pitch/Chords/Notation cards, so they stack instead.
         win = self.make()
         win.show_initial()
-        win.show_page(2)
+        win.show_page(3)
         win.resize(1240, 800)
         self.pump(8)
         self.assertFalse(win.studio_columns.is_stacked())
@@ -1716,7 +1849,7 @@ class WindowShellTests(WindowTestCase):
         win.resize(1040, 680)
         self.pump(8)
         self.assertTrue(win.studio_columns.is_stacked())
-        page = win.stack.widget(2)
+        page = win.stack.widget(3)
         for card in win.studio_columns.findChildren(Card):
             self.assertLessEqual(card.minimumSizeHint().width(), page.width(), card.key)
             right = card.mapTo(page, card.rect().topRight()).x()
@@ -1851,7 +1984,7 @@ class WindowShellTests(WindowTestCase):
     def test_add_songs_button_is_icon_only_until_its_label_fits(self) -> None:
         win = self.make()
         win.show_initial()
-        win.show_page(1)
+        win.show_page(2)
         self.pump(8)
         button = win.add_songs_btn
         for width in (800, 1000):
@@ -1868,7 +2001,7 @@ class WindowShellTests(WindowTestCase):
     def test_library_has_an_add_songs_button(self) -> None:
         win = self.make()
         win.show_initial()
-        win.show_page(1)
+        win.show_page(2)
         win.resize(800, 800)
         self.pump(8)
         button = win.add_songs_btn
@@ -1893,7 +2026,7 @@ class WindowShellTests(WindowTestCase):
         # explanation is readable without scrolling sideways at all.
         win = self.make()
         win.show_initial()
-        win.show_page(3)
+        win.show_page(4)
         self.pump(5)
         about = next(card for card in win.findChildren(Card) if card.key == "about")
         about.set_collapsed(False, animate=False)
@@ -1901,8 +2034,8 @@ class WindowShellTests(WindowTestCase):
         win.resize(800, 800)
         self.pump(5)
         viewport = area.viewport().width()
-        for label in (win.about_version, win.about_build, win.about_author, win.about_folder,
-                      win.install_state):
+        for label in (win.about_version, win.about_build, win.about_author, win.about_fullscreen,
+                      win.about_folder, win.install_state):
             self.assertTrue(label.text(), label)
             self.assertLessEqual(label.width(), viewport)
             pos = label.mapTo(area.viewport(), QPoint(0, 0))
@@ -1919,7 +2052,7 @@ class WindowShellTests(WindowTestCase):
         # the default 800 px window (the page cannot scroll sideways).
         win = self.make()
         win.show_initial()
-        win.show_page(3)
+        win.show_page(4)
         self.pump(5)
         about = next(card for card in win.findChildren(Card) if card.key == "about")
         about.set_collapsed(False, animate=False)
@@ -2152,7 +2285,7 @@ class WindowShellTests(WindowTestCase):
         watcher = Watch()
         win.installEventFilter(watcher)
         self.addCleanup(win.removeEventFilter, watcher)
-        win.show_page(1)
+        win.show_page(2)
         self.pump(6)
         self.assertEqual(paints, [], paints)                 # the opaque root stops it here
 
@@ -2384,6 +2517,638 @@ class WindowThemeEditorTests(WindowTestCase):
         dlg = ThemeEditor(replace(T.THEMES[0], builtin=False))
         dlg.fields["text_secondary"].set_value("#111216")
         self.assertIn("hard to read", dlg.contrast_chip._text)
+
+
+class PracticePageTests(WindowTestCase):
+    """Practice is a lesson, not playback: it waits for each key and sends nothing."""
+
+    def test_practice_waits_for_every_key_and_finishes_the_pass(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d [ce]")
+        page._analyse_sheet()
+        page.start()
+        self.assertTrue(page._running)
+        self.assertEqual(page._session.total, 3)
+        self.assertEqual(page._session.step_text, "Step 1 of 3")
+        page.keyboard.keyPressed.emit("x")
+        self.assertEqual((page._session.position, page._session.wrong_keys), (0, 1))
+        self.assertEqual(page.pressed_cap.label(), "X")
+        self.assertEqual(page.keyboard.pressed_key(), "x")
+        page.keyboard.keyPressed.emit("c")
+        self.assertEqual(page.pressed_cap.label(), "C")
+        self.assertEqual(page.keyboard.pressed_key(), "c")
+        self.assertEqual(page._session.position, 1)
+        page.keyboard.keyPressed.emit("d")
+        self.assertEqual(page._session.position, 2)
+        page.keyboard.keyPressed.emit("c")
+        self.assertFalse(page._session.finished)
+        page.keyboard.keyPressed.emit("e")
+        self.assertTrue(page._session.finished)
+        self.assertFalse(page._running)
+        self.assertEqual(page.step_stat.value_text(), "3 / 3")
+        self.assertIn("Finished", page.meta_label.text())
+
+    def test_the_play_page_sends_its_sheet_to_practice(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        win.editor.replace_text("q w e")
+        win.practice_btn.click()
+        self.pump(3)
+        self.assertEqual(win.stack.currentIndex(), 1)
+        self.assertEqual(win.page_title.text(), "Practice")
+        self.assertEqual(win.practice_page.sheet_edit.toPlainText(), "q w e")
+
+    def test_f4_does_not_send_keys_while_practice_is_open(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        win.play()
+        self.assertEqual(self.engine.state, eng.STOPPED)
+        self.assertIn("Practice", win._diag_text)
+
+    def test_the_sheet_is_read_only_during_a_pass_and_stop_unlocks_it(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        self.assertTrue(page.sheet_edit.isReadOnly())
+        self.assertEqual(page.sheet_edit.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        page.stop_btn.click()
+        self.pump()
+        self.assertFalse(page._running)
+        self.assertFalse(page.sheet_edit.isReadOnly())
+        self.assertEqual(page.sheet_edit.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+
+    def test_the_game_overlay_follows_the_pass_and_reads_global_keys(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win.focus_target.setText("Roblox")
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.game_check.setChecked(True)
+        page.start()
+        try:
+            self.assertIsNotNone(page._overlay)
+            self.assertTrue(page._overlay.isVisible())
+            self.assertTrue(page._overlay_timer.isActive())
+            from practice import note_name
+            self.assertIn(note_name("c"), page._overlay._note)
+
+            class FakeGlobal:
+                def poll(self):
+                    return ["c"]
+
+                def reset(self):
+                    pass
+
+            page._global = FakeGlobal()
+            win.isActiveWindow = lambda: False
+            page._foreground_title = lambda: "Discord"
+            page._poll_global()
+            self.assertEqual(page._session.position, 0)   # another app's key is ignored
+            page._foreground_title = lambda: "Roblox - Piano"
+            page._poll_global()
+            self.assertEqual(page._session.position, 1)
+            self.assertIn(note_name("d"), page._overlay._note)
+            self.assertEqual(self.backend.log, [])         # reading a game key sends nothing
+        finally:
+            page.stop()
+            self.assertFalse(page._overlay.isVisible())
+            self.assertFalse(page._overlay_timer.isActive())
+            page.shutdown()
+            page.game_check.setChecked(False)              # keep the next test's prefs clear
+            win.focus_target.clear()
+
+    def test_a_clicked_key_scores_in_practice(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        try:
+            rect = page.keyboard._key_rects()["c"]
+            QTest.mouseClick(page.keyboard, Qt.MouseButton.LeftButton,
+                             pos=rect.center().toPoint())
+            self.assertEqual(page._session.position, 1)
+        finally:
+            page.stop()
+
+    def test_volume_and_test_keep_the_piano_focused(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        try:
+            QTest.mouseClick(page.volume_slider, Qt.MouseButton.LeftButton)
+            self.pump()
+            self.assertTrue(page.keyboard.hasFocus())
+            QTest.mouseClick(page.sound_test_btn, Qt.MouseButton.LeftButton)
+            self.pump()
+            self.assertTrue(page.keyboard.hasFocus())
+            page.keyboard.keyPressed.emit("c")
+            self.assertEqual(page._session.position, 1)
+        finally:
+            page.stop()
+
+    def test_practice_names_a_zero_volume(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.volume_slider.setValue(0)
+        self.assertTrue(page.audio_hint.isVisible())
+        self.assertIn("Volume is 0", page.audio_hint.text())
+        page.volume_slider.setValue(70)
+        self.assertFalse(page.audio_hint.isVisible())
+
+    def test_the_test_button_plays_a_chord(self) -> None:
+        class FakeMixer:
+            def __init__(self):
+                self.notes = []
+
+            def note_on(self, key, hold=None, gain=1.0):
+                self.notes.append(key)
+                return True
+
+            def warm_keys(self, text):
+                pass
+
+        class FakeAudio:
+            running = True
+
+            def __init__(self):
+                self.mixer = FakeMixer()
+
+            def start(self):
+                return True
+
+            def set_volume(self, value):
+                pass
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win._audio = FakeAudio()
+        try:
+            page.volume_slider.setValue(0)
+            QTest.mouseClick(page.sound_test_btn, Qt.MouseButton.LeftButton)
+            self.assertEqual(page.volume_slider.value(), 70)
+            self.assertEqual(win._audio.mixer.notes, ["c", "e", "g"])
+            self.assertIn("70%", page.state_label.text())
+        finally:
+            win._audio = None
+
+    def test_practice_volume_moves_the_studio_volume(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win.volume_slider.setValue(80)
+        self.pump()
+        self.assertEqual(page.volume_slider.value(), 80)
+        page.volume_slider.setValue(35)
+        self.pump()
+        self.assertEqual(win.volume_slider.value(), 35)
+
+    def test_idle_controls_keep_the_piano_focused_and_playing(self) -> None:
+        class FakeMixer:
+            def __init__(self):
+                self.notes = []
+
+            def note_on(self, key, hold=None, gain=1.0):
+                self.notes.append(key)
+                return True
+
+            def warm_keys(self, text):
+                pass
+
+        class FakeAudio:
+            running = True
+
+            def __init__(self):
+                self.mixer = FakeMixer()
+
+            def start(self):
+                return True
+
+            def set_volume(self, value):
+                pass
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win._audio = FakeAudio()
+        try:
+            for control in (page.volume_slider, page.sound_test_btn, page.names_row.toggle,
+                            page.auto_row.toggle):
+                QTest.mouseClick(control, Qt.MouseButton.LeftButton)
+                self.pump()
+                self.assertTrue(page.keyboard.hasFocus(), control)
+            QTest.keyClick(page.keyboard, Qt.Key.Key_K)
+            self.assertEqual(win._audio.mixer.notes[-1], "k")
+            self.assertEqual(page.eyebrow.text(), "FREE PLAY")
+            self.assertEqual(page.pressed_cap.label(), "K")
+            self.assertEqual(page.keyboard.pressed_key(), "k")
+        finally:
+            win._audio = None
+
+    def test_free_play_sounds_every_key_before_a_pass_starts(self) -> None:
+        class FakeMixer:
+            def __init__(self):
+                self.notes = []
+
+            def note_on(self, key, hold=None, gain=1.0):
+                self.notes.append(key)
+                return True
+
+            def warm_keys(self, text):
+                pass
+
+        class FakeAudio:
+            running = True
+
+            def __init__(self):
+                self.mixer = FakeMixer()
+
+            def start(self):
+                return True
+
+            def set_volume(self, value):
+                pass
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win._audio = FakeAudio()
+        try:
+            from practice import note_name
+            self.assertEqual(page.pressed_cap.label(), "")
+            page.keyboard.keyPressed.emit("c")
+            self.assertEqual(page.eyebrow.text(), "FREE PLAY")
+            self.assertEqual(page.pressed_cap.label(), "C")
+            self.assertEqual(page.keyboard.pressed_key(), "c")
+            self.assertEqual(page.prompt_label.text(), note_name("c"))
+            page.keyboard.keyPressed.emit("x")       # a wrong key still sounds in free play
+            self.assertEqual(win._audio.mixer.notes, ["c", "x"])
+            self.assertEqual(page.pressed_cap.label(), "X")
+            page.keyboard.keyPressed.emit("C")       # a black key needs Shift
+            self.assertEqual(page.pressed_cap.label(), "SHIFT+C")
+            self.assertEqual(page.keyboard.pressed_key(), "C")
+            self.assertEqual(page.prompt_label.text(), note_name("C"))
+            self.assertIn("Paste a sheet", page.state_label.text())   # no lesson loaded yet
+            self.assertEqual(page._session.position, 0)   # free play never scores
+        finally:
+            win._audio = None
+
+    def test_a_pressed_key_looks_down_and_springs_back(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.keyboard.press("c")
+        self.assertEqual(page.keyboard.pressed_key(), "c")
+        self.assertGreater(page.keyboard._pulse.t, 0.0)
+        QTest.qWait(400)
+        self.assertEqual(page.keyboard.pressed_key(), "")
+        self.assertEqual(page.keyboard._pulse.t, 0.0)
+        page.pressed_cap.press("C")
+        self.assertEqual(page.pressed_cap.label(), "SHIFT+C")
+        QTest.qWait(400)
+        self.assertEqual(page.pressed_cap._pulse.t, 0.0)
+
+    def test_a_clicked_key_lights_up_and_names_the_key(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        point = page.keyboard._key_rects()["c"].center().toPoint()
+        QTest.mouseClick(page.keyboard, Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, point)
+        self.assertEqual(page.pressed_cap.label(), "C")
+        self.assertEqual(page.keyboard.pressed_key(), "c")
+        self.assertTrue(page.eyebrow.text().startswith("FREE PLAY"))
+
+    def test_turning_motion_off_stops_a_press_in_flight(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        manager.configure(animations=True)
+        try:
+            page.keyboard.press("c")
+            QTest.qWait(40)
+            self.assertTrue(page.keyboard._pulse.is_moving())
+            manager.configure(animations=False)
+            QTest.qWait(30)
+            self.assertFalse(page.keyboard._pulse.is_moving())
+            self.assertGreater(page.keyboard._pulse.t, 0.0)
+            QTest.qWait(300)
+            self.assertEqual(page.keyboard._pulse.t, 0.0)
+        finally:
+            manager.configure(animations=False)
+
+    def test_practice_opens_the_audio_output_when_the_pass_starts(self) -> None:
+        class StartMixer:
+            def warm_keys(self, text):
+                pass
+
+        class StartAudio:
+            running = False
+
+            def __init__(self):
+                self.mixer = StartMixer()
+                self.starts = 0
+
+            def start(self):
+                self.starts += 1
+                self.running = True
+                return True
+
+            def set_volume(self, value):
+                pass
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        fake = StartAudio()
+        win._audio = fake
+        try:
+            page.sheet_edit.setPlainText("c")
+            page._analyse_sheet()
+            page.start()
+            self.assertEqual(fake.starts, 1)
+        finally:
+            page.stop()
+            win._audio = None
+
+    def test_practice_plays_every_key_through_the_synth(self) -> None:
+        class FakeMixer:
+            def __init__(self):
+                self.notes = []
+
+            def note_on(self, key, hold=None, gain=1.0):
+                self.notes.append((key, gain))
+                return True
+
+            def warm_keys(self, text):
+                pass
+
+        class FakeAudio:
+            running = True
+
+            def __init__(self):
+                self.mixer = FakeMixer()
+
+            def start(self):
+                return True
+
+            def set_volume(self, value):
+                pass
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        fake = FakeAudio()
+        win._audio = fake
+        try:
+            page.sheet_edit.setPlainText("c d")
+            page._analyse_sheet()
+            page.start()
+            page.keyboard.keyPressed.emit("x")          # wrong key: still audible, softer
+            page.keyboard.keyPressed.emit("c")          # right key
+            self.assertEqual([note[0] for note in fake.mixer.notes], ["x", "c"])
+            self.assertLess(fake.mixer.notes[0][1], fake.mixer.notes[1][1])
+        finally:
+            page.stop()
+            win._audio = None
+
+    def test_practice_reports_when_audio_cannot_start(self) -> None:
+        class DeadMixer:
+            def warm_keys(self, text):
+                pass
+
+        class DeadAudio:
+            running = False
+            error = "No device"
+            mixer = DeadMixer()
+
+            def start(self):
+                return False
+
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win._audio = DeadAudio()
+        try:
+            page.sheet_edit.setPlainText("c")
+            page._analyse_sheet()
+            page.start()
+            self.assertTrue(page.audio_hint.isVisible())
+            self.assertIn("No audio", page.audio_hint.text())
+            self.assertIn("No device", page.audio_hint.text())
+        finally:
+            page.stop()
+            win._audio = None
+
+    def test_the_game_hud_needs_a_picked_game_window(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        win.focus_target.clear()
+        page.game_check.setChecked(True)
+        self.assertFalse(page.game_check.isChecked())
+        self.assertIn("Pick the game window", page.state_label.text())
+        self.assertIsNone(page._overlay)
+        win.focus_target.setText("Roblox")
+        self.assertIn("Roblox", page.game_row.hint.text())
+
+    def test_the_practice_overlay_paints_without_a_window(self) -> None:
+        from PySide6.QtGui import QPixmap
+        from practice_hud import PracticeOverlay
+        overlay = PracticeOverlay()
+        try:
+            overlay.set_prompt("C4 + G4", ["t", "o"], "Step 2 of 5", "95%  \u00b7  streak 3",
+                               "Twinkle")
+            image = QPixmap(overlay.size())
+            image.fill(Qt.GlobalColor.transparent)
+            overlay.render(image)
+            self.assertFalse(image.isNull())
+        finally:
+            overlay.close()
+            overlay.deleteLater()
+
+    def test_the_library_practice_button_opens_the_song_in_practice(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.pump(3)
+        name = self.songs[0].stem
+        win.library_panel.select_name(name)
+        self.pump()
+        self.assertTrue(win.library_panel.practice_btn.isEnabled())
+        win.library_panel.practice_btn.click()
+        self.pump(3)
+        self.assertIs(win.stack.currentWidget(), win.practice_page)
+        self.assertTrue(win.practice_page.sheet_edit.toPlainText().strip())
+        self.assertEqual(win.practice_page.source_label.text(), f"Library: {name}")
+
+    def test_a_library_song_loads_into_practice_without_a_paste(self) -> None:
+        win = self.make()
+        win.show_initial()
+        self.pump(3)
+        names = win.practice_library_names()
+        self.assertTrue(names)
+        name = names[0]
+        song = storage.read_song(storage.song_path(win._folder, name))
+        play_before = win.editor.toPlainText()
+        win.practice_song(name)
+        self.pump(3)
+        page = win.practice_page
+        self.assertEqual(page.sheet_edit.toPlainText(), song.sheet)
+        self.assertIs(win.stack.currentWidget(), page)
+        self.assertIn(name, page.source_label.text())
+        self.assertFalse(page._running)
+        self.assertEqual(win.editor.toPlainText(), play_before)  # the Play sheet was not replaced
+        self.assertEqual(self.backend.log, [])                   # practice sends no key
+
+    def test_the_library_picker_filters_and_returns_a_song(self) -> None:
+        from practice_ui import LibraryPicker
+        dialog = LibraryPicker(["Alpha", "Beta", "Gamma"])
+        try:
+            dialog.search.setText("bet")
+            self.assertEqual(dialog.list.count(), 1)
+            self.assertEqual(dialog.selected_name(), "Beta")
+            dialog.search.clear()
+            self.assertEqual(dialog.list.count(), 3)
+        finally:
+            dialog.deleteLater()
+
+    def test_leaving_practice_ends_the_pass_and_unlocks_the_sheet(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        self.assertTrue(page.is_running())
+        win.show_page(0)
+        self.pump()
+        self.assertFalse(page.is_running())
+        self.assertFalse(page.sheet_edit.isReadOnly())
+
+    def test_a_programmatic_sheet_change_unlocks_the_pass_at_once(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        self.assertTrue(page.sheet_edit.isReadOnly())
+        page.sheet_edit.setPlainText("e")       # how Load or Use the Play sheet replaces it
+        self.assertFalse(page._running)
+        self.assertFalse(page.sheet_edit.isReadOnly())
+
+    def test_show_names_switch_changes_the_keyboard_and_the_prompt(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c")
+        page._analyse_sheet()
+        page.start()
+        self.assertTrue(page.keyboard._names)
+        self.assertIn("F6", page.prompt_label.text())
+        page.names_check.setChecked(False)
+        self.assertFalse(page.keyboard._names)
+        self.assertNotIn("F6", page.prompt_label.text())
+        self.assertIn("1 key", page.prompt_label.text())
+
+    def test_starting_practice_cancels_a_pending_count_in(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        win.count_check.setChecked(True)
+        win.hud.show()
+        self.pump(3)
+        self.assertTrue(win.start_count_in(lambda: None))
+        self.assertTrue(win.count_in_pending())
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d")
+        page._analyse_sheet()
+        page.start()
+        self.assertFalse(win.count_in_pending())
+
+    def test_the_play_template_is_not_turned_into_a_lesson(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(0)
+        win.practice_btn.click()
+        self.pump(3)
+        self.assertEqual(win.stack.currentIndex(), 0)
+        self.assertIn("Paste a sheet", win._diag_text)
+        self.assertEqual(win.practice_page.sheet_edit.toPlainText(), "")
+
+    def test_a_practice_range_only_teaches_that_range(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.show_page(1)
+        self.pump(3)
+        page = win.practice_page
+        page.sheet_edit.setPlainText("c d e f")
+        page._analyse_sheet()
+        page.from_spin.setValue(2)
+        page.to_spin.setValue(3)
+        page.start()
+        self.assertEqual(page._session.total, 2)
+        self.assertEqual(page._session.current.keys, ("d",))
+        self.assertIn("Song steps 2-3 of 4", page.meta_label.text())
 
 
 if __name__ == "__main__":

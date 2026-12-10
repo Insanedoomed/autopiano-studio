@@ -2,7 +2,8 @@
 
 A Windows auto-piano player for games and virtual pianos: write or import a sheet, pick the game
 window, press **Play**. Python + PySide6, Win32 `SendInput` scan codes, global hotkeys, a HUD overlay,
-a preview synth, 33 themes, a library with setlists and version history, MIDI import and an editor.
+a preview synth, a practice mode that teaches the same sheet key by key, 33 themes, a library with
+setlists and version history, MIDI import and an editor.
 
 [![CI](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml)
@@ -11,7 +12,7 @@ a preview synth, 33 themes, a library with setlists and version history, MIDI im
 [![Security policy](https://img.shields.io/badge/security-policy-2ea043)](SECURITY.md)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
-<a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="The Play page in V1.4: the sheet editor, the transport and the Song card"></a>
+<a href="docs/screenshot-window.png"><img src="docs/screenshot-window.png" alt="Auto Piano Studio V1.5 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap"></a>
 
 ## Watch the walkthrough
 
@@ -67,7 +68,33 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 
 ## A look around
 
-Five pages, one window. These screenshots are from V1.4 with the Stealth theme.
+Six pages, one window. These V1.5 screenshots use the Stealth theme.
+
+<p>
+  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="100%" alt="The Play page in V1.5: the sheet editor, the transport and the Song card"></a>
+</p>
+
+**Play**: paste or import a sheet, set the timing on the Song card, then press Play. The same sheet
+can go to Practice, where the app waits for every key.
+
+<p>
+  <a href="docs/screenshot-practice.png"><img src="docs/screenshot-practice.png" width="100%" alt="The Practice page in V1.5: the sheet prompt, the on-screen piano, the You pressed row and the progress, range and Learning aids cards"></a>
+</p>
+
+**Practice** (V1.5): load a song from the Library or paste a sheet, press Start practice, and play
+the lit keys. Click a key on the on-screen piano if you prefer the mouse. The app waits for every
+note, so the same sheet that plays the game can teach it. Every key you press sounds through the
+Preview synth, right or wrong; a wrong key is softer. Before a pass, the same piano plays any key
+you click or press, so you can try the app on its own. A **Volume** slider with a percentage and a
+**Test sound** button sit in Learning aids; there is no separate sound switch, and Volume 0 is
+silent. **Test sound** raises a 0 Volume and plays a chord; if you still hear nothing, check Windows
+volume, mute and the output device. **Practice over the game**
+also shows the next note and keys in a small always-on-top HUD. Pick the game window with **Game**,
+and it reads keys only while that window is in front. Practice still sends no key.
+
+<p>
+  <a href="docs/screenshot-practice-hud.png"><img src="docs/screenshot-practice-hud.png" width="46%" alt="The Practice game HUD: the next chord C4 + G4 and its t and o key caps"></a>
+</p>
 
 <p>
   <a href="docs/screenshot-library.png"><img src="docs/screenshot-library.png" width="49%" alt="The Library page, with songs, queue and setlists"></a>
@@ -83,7 +110,8 @@ pitch, chords and Preview.
 </p>
 
 **Appearance** (left) and **Hotkeys** (right): 33 built-in themes plus your own, layout modes and the
-HUD; every hotkey, including F2 Preview and the safe Ctrl+Alt+F2-F10 preset.
+HUD; every hotkey, including F2 Preview, the header's F11 Full screen cap and the safe
+Ctrl+Alt+F2-F10 preset.
 
 ## 60-second quick start
 
@@ -102,6 +130,11 @@ HUD; every hotkey, including F2 Preview and the safe Ctrl+Alt+F2-F10 preset.
    **F9** cycles themes, **F10** moves the HUD.
 7. Press **Save a copy** before editing a song you care about; the original is never touched.
 8. Everything is stored in `%LOCALAPPDATA%\AutoPianoStudio` - the Song card opens it.
+
+To learn a sheet instead of sending it, press **Practice** on the Play page (or open **Practice** in
+the sidebar), load a song from the Library or paste the sheet, and play the lit keys. With **Practice
+over the game** on, the same next note and keys follow you into a windowed or borderless game.
+Nothing is sent to the game.
 
 ## Hotkeys
 
@@ -205,12 +238,26 @@ exception, a crash in a worker thread and a **stalled player thread** all releas
   If the game runs as administrator, start this app as administrator too (right-click > Run as
   administrator). The app never elevates itself; it explains what to do.
 * **HUD and fullscreen:** the HUD is a normal always-on-top window, so the game must be windowed or
-  borderless. Exclusive fullscreen hides every overlay.
+  borderless. Exclusive fullscreen hides every overlay. The Practice HUD follows the same rule: pick
+  the game window with **Game**, and it reads only while that window has the focus; it sends nothing.
 
 ## Features
 
-* **Sidebar pages:** Play, Library, Studio (humanize + DSP rack), Appearance, Hotkeys. Each page
-  states what it is for under its title, and the hotkey hints sit in one compact header strip.
+* **Sidebar pages:** Play, Practice, Library, Studio (humanize + DSP rack), Appearance, Hotkeys.
+  Each page states what it is for under its title, and the hotkey hints sit in one compact header
+  strip. Its **F11 Full screen** cap works like the key while the window has the focus; **Esc**
+  returns. The title bar follows the theme on Windows 11 and shows the theme-coloured app mark.
+* **Practice mode (V1.5):** load a song from the Library with **Library** (or the Practice button on
+the Library page), send the Play sheet, or paste a sheet. A 61-key piano lights the next key (or
+  chord), the app waits without a timer, and a wrong key only turns red and sounds softer: the step
+  stays until it is right. Every key sounds through the Preview synth, right or wrong; click a key
+  on the on-screen piano, play the same piano freely before a pass, set the **Volume** on the page,
+  play a **Test sound** chord, listen to the step, skip it, restart, practice a step range, and
+  watch the step, accuracy, streak and best streak. **Practice over the
+  game** adds
+  an always-on-top HUD with the next note and the keys to press. Pick the game window with **Game**;
+  keys are read only while that window is in front. It sends no key and stops a run that is already
+  playing.
 * **Layout modes** (Appearance > Layout): *Full Studio*, *Compact* (icon rail, the Tune button slides
   the Song/Tempo/Loop panel in) and a tiny always-on-top *Mini Player*.
 * **UI scale:** Auto, or 75 % - 200 %. Applies live.
@@ -258,7 +305,9 @@ Module map: `paths.py` (the one owner of every file location), `safety.py` (key 
 `song_export.py` (sheet/project/pack export), `midi_export.py` / `midi_import.py`, `game_profiles.py`,
 `single_instance.py`, `shortcut.py`, `welcome.py`, `selftest.py`, `version.py`; `tokens.py`, `themes.py`, `qss.py` +
 `style.py`, `icons.py`, `widgets.py` + `containers.py`, `pages.py`, `ui.py`, `hud.py` + `hud_layout.py`,
-`miniplayer.py`, `theme_editor.py`, `layout_modes.py`, `prefs.py`; `library.py`, `library_ui.py`,
+`miniplayer.py`, `theme_editor.py`, `layout_modes.py`, `prefs.py`; `practice.py` (the lesson model),
+`practice_ui.py` (the Practice page), `practice_global.py` (game key reader), `practice_hud.py`
+(the game overlay); `library.py`, `library_ui.py`,
 `history.py`, `sheet_tools.py`, `categories.py`, `editor_tools.py`; `phase3.py`, `phase3_ui.py`,
 `hotkey_ui.py`, `marks.py`, `profiles.py`, `song_stats.py`, `focus_guard.py`, `audio.py`, `tray.py`;
 `engine.py` (parser, plans, sender) and `storage.py` (song IO).
@@ -294,6 +343,7 @@ exactly one division of the beat (Division 4 = quarter notes, 8 = eighths, 16 = 
 site's BPM plays at that tempo. Typing a BPM in **Target BPM** switches the mode by itself. Sheets from
 sites like sheetmusicgo.com write `3.0.W.r.`; a dot only separates notes, and the site's **Copy** turns
 dots into spaces, so **Spaces separate notes** (Tempo card) decides whether a space is a rest or a gap.
+**Treat '-' as a rest** (on by default) makes a dash a rest step instead of the `-` key.
 **Match length** (`3:06`) sets the BPM so the sheet plays for exactly that long. The switch is
 remembered and saved with the song; BPM mode skips Humanize and Fatigue so the grid stays even.
 Speed is saved with a V1.4 song, so it opens at that speed. A V1 file has no speed line and always

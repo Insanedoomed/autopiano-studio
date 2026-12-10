@@ -644,6 +644,16 @@ class PrefsPhase2Tests(unittest.TestCase):
         again = Prefs(QSettings(path, QSettings.Format.IniFormat))
         self.assertTrue(again.notation_spaces)                    # survives a restart
 
+    def test_notation_dash_is_on_by_default_and_remembered(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "p.ini")
+        p = Prefs(QSettings(path, QSettings.Format.IniFormat))
+        self.assertTrue(p.notation_dash)
+        p.notation_dash = False
+        again = Prefs(QSettings(path, QSettings.Format.IniFormat))
+        self.assertFalse(again.notation_dash)                     # survives a restart
+
     def test_new_preferences_validate(self) -> None:
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -1375,12 +1385,22 @@ class EditorToolTests(WindowCase):
             win._format_steps()                                               # cancelled: nothing changes
         self.assertEqual(win.editor.toPlainText(), sheet)
 
-    def test_dash_as_rest_option_recolours_every_editor(self) -> None:
+    def test_dash_as_rest_is_on_by_default_and_recolours_every_editor(self) -> None:
         win = self.make()
+        self.assertTrue(win.dash_check.isChecked())
+        self.assertTrue(win._prefs.notation_dash)
+        self.assertTrue(all(ed.highlighter._dash_rest for ed in win.editors))
+        self.assertTrue(win._settings_from_ui().dash_is_rest)
+        win.dash_check.setChecked(False)
+        self.assertFalse(win._prefs.notation_dash)
+        self.assertFalse(any(ed.highlighter._dash_rest for ed in win.editors))
+        self.assertFalse(win._settings_from_ui().dash_is_rest)
+        self.assertFalse(Prefs(self.settings).notation_dash)         # saved for the next launch
+        second = self.make()
+        self.assertFalse(second.dash_check.isChecked())
+        self.assertFalse(any(ed.highlighter._dash_rest for ed in second.editors))
         win.dash_check.setChecked(True)
         self.assertTrue(all(ed.highlighter._dash_rest for ed in win.editors))
-        win.dash_check.setChecked(False)
-        self.assertFalse(any(ed.highlighter._dash_rest for ed in win.editors))
 
 
 class PlayFromTests(WindowCase):
@@ -1528,6 +1548,9 @@ class HudHotkeyTests(WindowCase):
         self.assertIn(("F7", "HUD"), self.U.HEADER_KEYS)
         self.assertIn(("F2", "Preview"), self.U.HEADER_KEYS)
         for (cap, _label), action in zip(self.U.HEADER_KEYS, self.U.HEADER_ACTIONS):
+            if action == "fullscreen":
+                self.assertEqual(cap, "F11")                        # local, never a global hotkey
+                continue
             self.assertEqual(cap, hotkey_ui.DEFAULTS[action])       # one key list, no drift
         self.assertEqual(hotkey_ui.DEFAULTS["hud"], "F7")            # the editable rows show it
         self.assertIn("F7", hotkey_ui.ACTION_HINTS["suspend"])        # still named in the range

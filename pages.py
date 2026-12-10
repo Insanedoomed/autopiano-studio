@@ -1,4 +1,4 @@
-"""The five pages of the main window.
+"""The pages of the main window (Practice lives in ``practice_ui.py``).
 
 Each ``build_*`` function receives the :class:`ui.MainWindow` and, like V1's
 ``_build_left`` / ``_build_right``, stores every control on it under its V1
@@ -295,6 +295,10 @@ def build_play_page(win: "MainWindow") -> QWidget:
     # preferred width of these rows changes with the font and the UI scale.
     tools_top = FlowLayout()
     manager.spaced(tools_top, 0, 1)
+    win.practice_btn = Button("Practice", "practice")
+    win.practice_btn.setToolTip("Learn this sheet one key at a time on the Practice page; "
+                                  "nothing is sent to the game")
+    win.practice_btn.clicked.connect(win.practice_current_sheet)
     win.find_btn = Button("Find", "search")
     win.find_btn.setToolTip("Find and replace (Ctrl+F)")
     win.quantize_btn = Button("Chord quantizer", "wand")
@@ -305,7 +309,8 @@ def build_play_page(win: "MainWindow") -> QWidget:
     win.open_song_btn.setToolTip("Open one song for editing, or add several files to your library at once "
                                  "(.txt, .json, .zip, .mid); you can also drop files on the window")
     win.open_song_btn.clicked.connect(win._open_dialog)
-    for button in (win.find_btn, win.quantize_btn, win.format_btn, win.open_song_btn):
+    for button in (win.practice_btn, win.find_btn, win.quantize_btn, win.format_btn,
+                   win.open_song_btn):
         tools_top.addWidget(button)
     sheet.add(tools_top)
 
@@ -596,6 +601,13 @@ def build_play_page(win: "MainWindow") -> QWidget:
     return page
 
 
+def build_practice_page(win: "MainWindow") -> QWidget:
+    """Practice: learn the active sheet one key at a time (see ``practice_ui``)."""
+    from practice_ui import PracticePage
+    win.practice_page = PracticePage(win)
+    return win.practice_page
+
+
 # --------------------------------------------------------------------------
 # Studio
 # --------------------------------------------------------------------------
@@ -814,6 +826,10 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     about.add(win.about_build)
     win.about_author = _label(f"Owner and publisher: {version.AUTHOR}", "hint")
     about.add(win.about_author)
+    win.about_fullscreen = _label("Press F11 in this window for full screen. Press Esc to return.",
+                                  "hint")
+    win.about_fullscreen.setWordWrap(True)
+    about.add(win.about_fullscreen)
     win.about_folder = _label(paths.describe(), "hint")
     win.about_folder.setWordWrap(True)
     about.add(win.about_folder)
@@ -857,7 +873,7 @@ def build_appearance_page(win: "MainWindow") -> QWidget:
     # default window. The text follows the viewport so it is readable without
     # scrolling, and the horizontal bar reaches the rest of the page.
     return _scroll(host, horizontal=True,
-                   fit=(win.about_version, win.about_build, win.about_author,
+                   fit=(win.about_version, win.about_build, win.about_author, win.about_fullscreen,
                         win.about_folder, win.install_state))
 
 
@@ -890,6 +906,9 @@ def build_hotkeys_page(win: "MainWindow") -> QWidget:
                     "Run Auto Piano Studio as administrator too.", "hint"))
     tips.add(_label("The HUD sits on top of windowed and borderless games. Exclusive fullscreen can hide overlays.",
                     "hint"))
+    tips.add(_label("F11 full screen and Esc to return work while this window has the focus. "
+                    "F11 is not a global hotkey and cannot be assigned to one, so the game's "
+                    "own F11 is unchanged.", "hint"))
     for lab in tips.findChildren(QLabel):
         lab.setWordWrap(True)
     v.addWidget(tips)

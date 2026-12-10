@@ -1,15 +1,16 @@
 # Publishing a release
 
-The repository is live at <https://github.com/Insanedoomed/autopiano-studio>. V1.4 (tag `v1.4`)
-is the release this checklist publishes. CI builds every `v*` tag into a published release with the
-files attached; review it afterwards and edit the page if something is off.
+The repository is live at <https://github.com/Insanedoomed/autopiano-studio>. V1.5 (tag `v1.5`)
+is the next release this checklist publishes. V1.4 is published and is the current latest release,
+so `/releases/latest` opens it. CI builds every `v*` tag into a published release with the files
+attached; review it afterwards and edit the page if something is off.
 
 ## 1. The repository and the version
 
 `version.py` is the single source: `--version`, the About card, the .exe's Windows version resource
 (the specs write `build/version_info.txt`) and the docs all use it. Bump `__version__` there for a new
 release, and make sure `REPO_SLUG` still points at the right repository - it powers *Check for updates*.
-For V1.4 the display string is `V1.4` and the tag is `v1.4`; the Windows resource is `1.4.0.0`.
+For V1.5 the display string is `V1.5` and the tag is `v1.5`; the Windows resource is `1.5.0.0`.
 
 For a fresh fork, use its URL instead:
 
@@ -19,12 +20,13 @@ git push -u origin main
 ```
 
 and replace `Insanedoomed/autopiano-studio` in `version.py`, `README.md`, `INSTALL.md`,
-`docs/release-notes-v1.4.md` and `.github/ISSUE_TEMPLATE/config.yml`.
+`docs/release-notes-v1.5.md` and `.github/ISSUE_TEMPLATE/config.yml`.
 
-The README screenshots in `docs/` are real V1.4 captures (Stealth theme, about 1600 x 870): Play,
-Library, Studio, Appearance and Hotkeys. Replace them after a visible UI change.
-`tools/make_screenshots.py` renders Play and Library offscreen for a quick check, but offscreen text
-can miss the real font, so the published images are real captures.
+The README screenshots in `docs/` use the Stealth theme. Play, Practice, Library, Studio,
+Appearance, Hotkeys and the whole window are real V1.5 captures (about 1600 x 900). The Practice
+HUD is an offscreen render (468 x 158). Replace them after a visible UI change.
+`tools/make_screenshots.py` renders Play and Library offscreen for a quick check, but offscreen
+text can miss the real font unless the Windows fonts are registered first.
 
 ## 2. Build the files
 
@@ -42,7 +44,7 @@ dist\AutoPianoStudio-portable\AutoPianoStudio.exe --selftest
 powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ```
 
-The local `dist-v14` handoff is built with Python 3.12.10. Do not upload it as the release assets;
+The local `dist-v15` handoff is built with Python 3.12.10. Do not upload it as the release assets;
 the CI build uses Python 3.13 and produces the files in `dist/`.
 
 The installer build needs Inno Setup 6 (install it from <https://jrsoftware.org/isdl.php>); the app
@@ -70,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File tools\test_self_install.ps1 -Exe dist\A
 ## 3. Test once on a clean Windows PC
 
 No Python, no prior install. This is the only proof the installer and the .exe are "download and run".
-Do it before calling a release final: V1.4 should be installed on a clean PC before it is called final.
+Do it before calling a release final: V1.5 should be installed on a clean PC before it is called final.
 
 1. Copy `AutoPianoStudio-Setup.exe` to a fresh machine (or a new Windows sandbox/VM) and unblock it
    (Properties > Unblock).
@@ -94,9 +96,13 @@ and uninstall it from there, to check the self-install on the real shell.
 
 ## 4. Tag and publish
 
+> **Tag only a clean tree.** A tag names a commit, not the files on disk. Commit every V1.5 file,
+> then run `git status --short`; the output must be empty. A tag on a dirty tree publishes the old
+> code with a new version number.
+
 ```bash
-git tag v1.4
-git push origin v1.4
+git tag v1.5
+git push origin v1.5
 ```
 
 The **CI** workflow then runs the tests on 3.12 and 3.13, builds both executables and the installer,
@@ -107,7 +113,7 @@ the tag with all four files (needs `permissions: contents: write`, already set).
 The `release` job waits for approval in the `release` environment; approve it in **Actions** so the
 upload can start.
 
-Use `docs/release-notes-v1.4.md` as the notes for V1.4; a new tag without a matching file gets GitHub's
+Use `docs/release-notes-v1.5.md` as the notes for V1.5; a new tag without a matching file gets GitHub's
 generated notes. Review the release at *Releases* afterwards; the attached `SHA256SUMS.txt` has the
 final checksums.
 
@@ -119,7 +125,7 @@ fails if it does not match the tag.
 Without CI (or to upload by hand):
 
 ```powershell
-gh release create v1.4 --verify-tag --title "Auto Piano Studio V1.4" --notes-file docs/release-notes-v1.4.md `
+gh release create v1.5 --verify-tag --title "Auto Piano Studio V1.5" --notes-file docs/release-notes-v1.5.md `
   dist\AutoPianoStudio.exe dist\AutoPianoStudio-portable.zip dist\AutoPianoStudio-Setup.exe SHA256SUMS.txt
 ```
 

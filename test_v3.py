@@ -669,7 +669,7 @@ class WindowSaveExportTests(WindowCase):
 
     def test_a_pack_opened_under_a_filter_still_shows_its_songs(self) -> None:
         win = self.make()
-        win.show_page(1)
+        win.show_page(2)
         win.library_panel.filter_seg.setCurrentIndex(1)
         self.pump(3)
         song = storage.read_song(self.songs[0])
@@ -681,7 +681,7 @@ class WindowSaveExportTests(WindowCase):
 
     def test_saving_a_new_song_under_a_filter_still_shows_it(self) -> None:
         win = self.make()
-        win.show_page(1)
+        win.show_page(2)
         win.library_panel.filter_seg.setCurrentIndex(1)
         self.pump(3)
         win.song_name.setText("Brand New")
@@ -692,7 +692,7 @@ class WindowSaveExportTests(WindowCase):
 
     def test_imported_songs_show_up_even_with_a_filter_active(self) -> None:
         win = self.make()
-        win.show_page(1)
+        win.show_page(2)
         win.library_panel.filter_seg.setCurrentIndex(1)        # Favorites only
         win.library_panel.search.setText("zzz")
         self.pump(3)
@@ -1015,6 +1015,33 @@ class HotkeyPresetTests(WindowCase):
         win.set_hotkey_preset(True)
         win.set_hotkey_preset(False)
         self.assertEqual(win._hotkey_bindings["play"], "F6")
+
+    def test_a_saved_plain_f11_falls_back_to_the_default(self) -> None:
+        settings = QSettings(self.ini, QSettings.Format.IniFormat)
+        settings.setValue("hotkeys/play", "F11")
+        settings.sync()
+        del settings
+        win = self.make()
+        self.assertEqual(win._hotkey_bindings["play"], "F4")
+
+    def test_f11_cannot_be_recorded_as_a_global_hotkey(self) -> None:
+        from unittest import mock
+
+        class _F11Dialog:
+            class DialogCode:
+                Accepted = 1
+
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.vk = hotkey_ui.parse_key("F11")
+
+            def exec(self) -> int:
+                return self.DialogCode.Accepted
+
+        win = self.make()
+        with mock.patch.object(hotkey_ui, "KeyCaptureDialog", _F11Dialog):
+            win.change_hotkey("play")
+        self.assertEqual(win._hotkey_bindings["play"], "F4")
+        self.assertIn("F11", win.diag.text())
 
 
 class _StubHotkeys:

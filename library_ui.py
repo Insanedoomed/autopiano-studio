@@ -79,8 +79,8 @@ class StarDelegate(QStyledItemDelegate):
 class LibraryPanel(QWidget):
     """Search box, filter, grouped song table with columns, and the selection actions."""
 
-    action = Signal(str, list)              # "load" | "queue" | "favorite" | "category" | "rename" | "history" |
-                                            # "delete" | "export_pack" | "export_sheets"
+    action = Signal(str, list)              # "load" | "practice" | "queue" | "favorite" | "category" |
+                                            # "rename" | "history" | "delete" | "export_pack" | "export_sheets"
     categoryAction = Signal(str, str)       # ("rename", category): from a category header row
     selectionChanged = Signal(list)
     importRequested = Signal()              # Add songs: copy chosen files into the library
@@ -151,6 +151,10 @@ class LibraryPanel(QWidget):
         manager.spaced(actions, 0, 1)
         self.load_btn = Button("Load", "import", variant="primary")
         self.load_btn.setToolTip("Load the selected song into the editor")
+        self.practice_btn = Button("", "practice", variant="ghost")
+        self.practice_btn.setToolTip("Practice the selected song on the Practice page")
+        self.practice_btn.setAccessibleName("Practice")
+        self.practice_btn.clicked.connect(lambda: self._emit("practice", True))
         self.queue_btn = Button("Queue", "plus")
         self.queue_btn.setToolTip("Add the selected songs to the queue")
         self.category_btn = Button("Category", "tag")
@@ -163,7 +167,7 @@ class LibraryPanel(QWidget):
         self.history_btn.setToolTip("Version history of the selected song")
         self.delete_btn = Button("", "trash", variant="danger")
         self.delete_btn.setToolTip("Delete the selected songs")
-        for w in (self.load_btn, self.queue_btn, self.category_btn):
+        for w in (self.load_btn, self.practice_btn, self.queue_btn, self.category_btn):
             actions.addWidget(w)
         actions.addStretch(1)
         self.selected_label = QLabel("")
@@ -346,7 +350,7 @@ class LibraryPanel(QWidget):
         n = len(names)
         self.selected_label.setText(f"{n} selected" if n else "")
         one = n == 1
-        for btn in (self.load_btn, self.rename_btn, self.history_btn):
+        for btn in (self.load_btn, self.practice_btn, self.rename_btn, self.history_btn):
             btn.setEnabled(one)
         for btn in (self.queue_btn, self.category_btn, self.fav_btn, self.delete_btn):
             btn.setEnabled(n > 0)
@@ -383,6 +387,7 @@ class LibraryPanel(QWidget):
         menu = QMenu(self)
         multi = len(names) > 1
         menu.addAction("Load", lambda: self.action.emit("load", names[:1])).setEnabled(not multi)
+        menu.addAction("Practice", lambda: self.action.emit("practice", names[:1])).setEnabled(not multi)
         menu.addAction("Add to queue", lambda: self.action.emit("queue", names))
         menu.addAction("Favorite / unfavorite", lambda: self.action.emit("favorite", names))
         menu.addAction("Set category\u2026", lambda: self.action.emit("category", names))

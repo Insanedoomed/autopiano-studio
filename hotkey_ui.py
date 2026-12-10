@@ -79,6 +79,17 @@ def key_name(vk: int, mods: int = 0) -> str:
     return prefix + name
 
 
+#: The window-local full-screen key. A global binding of plain F11 would take
+#: this key, and the game's own F11, before the window could see it.
+FULLSCREEN_VK = VK_F1 + 10
+FULLSCREEN_KEY = key_name(FULLSCREEN_VK)
+
+
+def is_local_key(mods: int, vk: int) -> bool:
+    """True for plain F11: the window's full-screen key, never a global hotkey."""
+    return mods == 0 and int(vk) == FULLSCREEN_VK
+
+
 def parse_key(text: object) -> int | None:
     """The virtual-key code for ``'F1'``..``'F24'`` (any case, spaces ignored), else ``None``."""
     name = str(text or "").strip().upper()
@@ -131,7 +142,7 @@ def cleaned(bindings: dict[str, object]) -> dict[str, str]:
     out: dict[str, str] = {}
     for action in DEFAULTS:
         parsed = parse_binding(bindings.get(action, ""))
-        if parsed is not None:
+        if parsed is not None and not is_local_key(*parsed):
             out[action] = binding_name(*parsed)
     return out
 

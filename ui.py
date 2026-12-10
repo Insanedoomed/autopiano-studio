@@ -4,9 +4,9 @@ The window only reads widgets, builds a ``PlaySettings`` snapshot and asks the
 ``Engine`` to play; it never sends input itself. Everything the engine does
 reaches it through Qt signals (queued onto the UI thread).
 
-V2 wraps the V1 logic in a sidebar shell: five pages (see ``pages.py``), three
-layout modes (Full Studio, Compact, Mini Player), a UI-scale setting, live theme
-switching with a crossfade, and remembered theme / layout / window size.
+V2 wraps the V1 logic in a sidebar shell: six pages (see ``pages.py`` and
+``practice_ui.py``), three layout modes (Full Studio, Compact, Mini Player), a UI-scale setting,
+live theme switching with a crossfade, and remembered theme / layout / window size.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
                                QMainWindow, QMenu, QMessageBox, QSizePolicy, QVBoxLayout, QWidget)
@@ -43,15 +43,18 @@ import song_export
 import storage
 import version
 import welcome as welcome_mod
+import win_chrome
 from audio import AudioOutput, SwitchBackend
 from containers import FlowLayout, PageStack, Sidebar, crossfade, finish_crossfade
 from editor_tools import SheetEditor
 from engine import (PAUSED, PLAYING, STOPPED, Engine, Job, PlaybackClock,
                     PlayInfo, PlaySettings, StepInfo, bpm_to_ms, build_plan, format_clock,
                     ms_to_bpm, parse_sheet, quantize_sheet, scrubber_text, sheet_stats)
+from hotkey_ui import FULLSCREEN_KEY
 from hud import HudOverlay
 from library_ui import HistoryDialog, ask_category
 from hud_layout import SIZE_PRESETS, VARIANTS, preset_for_size, valid_variant
+from icons import brand_icon
 from layout_modes import MODE_KEYS, MODES, fit_size, main_mode, valid_mode
 from miniplayer import MiniPlayer
 from phase3 import Phase3Mixin
@@ -84,24 +87,25 @@ PROFILES = (("Profile Preset: Balanced", 15, 10),
             ("Profile Preset: Flawless Robot", 0, 0),
             ("Profile Preset: Concert Pianist", 32, 22))
 IDLE_SCRUBBER = "Timeline idle"
-PAGES = (("Play", "play"), ("Library", "library"), ("Studio", "sliders"),
-         ("Appearance", "palette"), ("Hotkeys", "keyboard"))
-#: One quiet line under each page title, so a page says what it is for.
+PAGES = (("Play", "play"), ("Practice", "practice"), ("Library", "library"),
+         ("Studio", "sliders"), ("Appearance", "palette"), ("Hotkeys", "keyboard"))
 #: The stock V1.3.6 skin, and the V1.4 skin a stock profile is moved to once.
 V14_STOCK_THEME = "Cosmic"
 V14_SIGNATURE_THEME = "Cobalt"
 
+#: One quiet line under each page title, so a page says what it is for.
 PAGE_HINTS = ("Load a sheet, set the timing, then press Play.",
+              "Load a song or paste a sheet, then play the lit keys. Nothing is sent to the game.",
               "Search, favourite and queue the songs in your library.",
               "Shape the feel: humanize, pitch, chords and the preview synth.",
               "Themes, layout, UI scale and the HUD overlay.",
               "Global hotkeys, safe mode and what to do when a game owns a key.")
 HEADER_KEYS = (("F4", "Play"), ("F5", "Stop"), ("F3", "Pause"), ("F2", "Preview"),
                ("F6", "Panic"), ("F7", "HUD"), ("F8", "Suspend"), ("F9", "Theme"),
-               ("F10", "HUD edit"))
+               ("F10", "HUD edit"), (FULLSCREEN_KEY, "Full screen"))
 #: The action behind each header cap, in the same order as ``HEADER_KEYS``.
 HEADER_ACTIONS = ("play", "stop", "pause", "preview", "panic", "hud", "suspend", "theme",
-                  "hud_edit")
+                  "hud_edit", "fullscreen")
 assert len(HEADER_ACTIONS) == len(HEADER_KEYS), "one action per header cap"
 assert len(PAGE_HINTS) == len(PAGES), "each page needs exactly one hint"
 
@@ -168,14 +172,33 @@ def set_window_topmost(window: QWidget, on: bool) -> None:
             window.show()
 
 
+class _HeaderItem(QWidget):
+    """One F-key hint. Clicking it does the same thing as pressing that key."""
+
+    clicked = Signal(str)
+
+    def __init__(self, action: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._action = action
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            self.clicked.emit(self._action)
+        super().mouseReleaseEvent(event)
+
+
 class _HeaderStrip(QFrame):
     """The hotkey caps in a wrapping row, so every label stays readable.
 
     A single fixed row squeezed the labels as soon as the window was narrower
-    than the nine hints (or the UI scale made them wider).  The flow layout gives
+    than all the hints (or the UI scale made them wider).  The flow layout gives
     each cap-and-label pair its own width and moves the extra pairs to the next
     row.  The strip also follows a rebound key, so the top line never lies.
     """
+
+    action = Signal(str)
 
     def __init__(self, pairs, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -186,20 +209,25 @@ class _HeaderStrip(QFrame):
         manager.spaced(self._flow, (1, 0.5, 1, 0.5), 1)
         self._caps: dict[str, KeyCap] = {}
         self._pairs: dict[str, tuple[QWidget, str]] = {}
+        self._items: dict[str, _HeaderItem] = {}
         for (cap, label), action in zip(pairs, HEADER_ACTIONS):
-            item = QWidget(self)
+            item = _HeaderItem(action, self)
             row = QHBoxLayout(item)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(manager.metrics.sp(0.75))
             key = KeyCap(cap, item)
             text = QLabel(label, item)
             text.setObjectName("hint")
+            for child in (key, text):                # the pair is the click target
+                child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             row.addWidget(key)
             row.addWidget(text)
-            item.setToolTip(f"{cap}: {label}")
+            item.setToolTip(self._tip(action, cap, label))
+            item.clicked.connect(self.action.emit)
             self._flow.addWidget(item)
             self._caps[action] = key
             self._pairs[action] = (item, label)
+            self._items[action] = item
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
@@ -214,7 +242,7 @@ class _HeaderStrip(QFrame):
             if text:
                 cap.setText(text)
             item, label = self._pairs[action]
-            item.setToolTip(f"{text or cap.text()}: {label}")
+            item.setToolTip(self._tip(action, text or cap.text(), label))
         self._flow.invalidate()
         self.updateGeometry()
         self.update()
@@ -222,6 +250,13 @@ class _HeaderStrip(QFrame):
     def cap_text(self, action: str) -> str:
         """The cap text for one action (used by the tests)."""
         return self._caps[action].text()
+
+    def _tip(self, action: str, cap: str, label: str) -> str:
+        """The tooltip for one cap (F11 is local to this window)."""
+        if action == "fullscreen":
+            return (f"{cap}: Full screen. Click here to toggle full screen while this window "
+                    "has the focus. Plain F11 is kept for this window.")
+        return f"{cap}: {label}. Click here to {label.lower()}."
 
 
 class MainWindow(Phase3Mixin, QMainWindow):
@@ -284,6 +319,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._active_game = ""
         self._interactive = False        # the real window asks before dropping unsaved work
         self._topmost = False            # re-applied on every show (Mini Player -> window)
+        self._fullscreen_was_max = False  # F11 remembers the window state it came from
         self._started_at = time.time()
         safety.configure(self._folder)
         safety.shared().attach_qt(QApplication.instance())
@@ -296,9 +332,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
                           density=MODES[self._layout_mode].density, animations=self._prefs.animations,
                           apply=False)
         self._build_ui()
+        QShortcut(QKeySequence(FULLSCREEN_KEY), self, activated=self.toggle_fullscreen)
         self._wire_engine()
         self._start_timers()
-        self._on_space_toggled(self.space_check.isChecked())    # highlighters (timers must exist first)
+        self._on_dash_toggled(self.dash_check.isChecked())      # highlighters (timers must exist first)
+        self._on_space_toggled(self.space_check.isChecked())
         self._apply_theme(animate=False)
         self._refresh_theme_grid()
         self._apply_v14_look()
@@ -356,6 +394,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         # The hotkey hints sit in one quiet "keyboard strip" of their own, so a
         # narrow window or a large UI scale wraps them instead of clipping them.
         self.chip_box = _HeaderStrip(HEADER_KEYS, top)
+        self.chip_box.action.connect(self.on_hotkey)
         top_lay.addWidget(self.chip_box)
         hint_row = QHBoxLayout()
         manager.spaced(hint_row, 0, 1)
@@ -370,6 +409,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
         self.stack = PageStack(opaque=True)          # the page area fills itself
         self.stack.addWidget(pages.build_play_page(self))
+        self.stack.addWidget(pages.build_practice_page(self))
         self.stack.addWidget(pages.build_library_page(self))
         self.stack.addWidget(pages.build_studio_page(self))
         self.stack.addWidget(pages.build_appearance_page(self))
@@ -876,6 +916,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def play(self) -> None:
         """F4 / PLAY: play the active sheet (after the 3-2-1 when it is on)."""
+        practice = getattr(self, "practice_page", None)
+        if practice is not None and practice.is_running() and self.stack.currentWidget() is practice:
+            self._set_diag("Practice is open, so no key was sent to the game.")
+            return
         if self._engine.state != STOPPED or self.count_in_pending():
             return
         self._check_admin_hint()
@@ -978,7 +1022,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         """Slot for the global hotkey manager."""
         {"play": self.play, "stop": self.stop, "pause": self.toggle_pause,
          "preview": self.toggle_preview, "theme": self.cycle_theme, "hud": self.toggle_hud,
-         "panic": self.panic, "hud_edit": self.toggle_hud_edit_hotkey}.get(name, lambda: None)()
+         "panic": self.panic, "hud_edit": self.toggle_hud_edit_hotkey,
+         "suspend": self._toggle_suspend, "fullscreen": self.toggle_fullscreen
+         }.get(name, lambda: None)()
 
     def toggle_hud(self) -> None:
         """F7: show or hide the HUD overlay."""
@@ -1206,6 +1252,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if action == "load":
             if self._confirm_discard("load another song"):
                 self._load_name(names[0])
+        elif action == "practice":
+            self.practice_song(names[0])
         elif action == "export_pack":
             self._export_songs(names, song_export.PACK)
         elif action == "export_sheets":
@@ -2359,6 +2407,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.play_cursor_btn.clicked.connect(lambda: self._play_from("cursor"))
         self.play_sel_btn.clicked.connect(lambda: self._play_from("selection"))
         self.loop_sel_btn.clicked.connect(lambda: self._play_from("loop"))
+        self._silent(self.dash_check, lambda: self.dash_check.setChecked(self._prefs.notation_dash))
         self.dash_check.toggled.connect(self._on_dash_toggled)
         self._silent(self.space_check, lambda: self.space_check.setChecked(self._prefs.notation_spaces))
         self.space_check.toggled.connect(self._on_space_toggled)
@@ -2390,6 +2439,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         menu.deleteLater()
 
     def _on_dash_toggled(self, on: bool) -> None:
+        self._prefs.notation_dash = on
         for ed in self.editors:
             ed.set_dash_is_rest(on)
 
@@ -2523,8 +2573,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
     # ------------------------------------------------------------- navigation
 
     def _on_page(self, index: int) -> None:
+        practice = getattr(self, "practice_page", None)
+        if practice is not None and index != 1:
+            practice.stop()                     # a lesson belongs to its page, not to a hidden tab
         self.stack.setCurrentIndex(index)
-        if index == 1:
+        if index == 2:
             self.library_panel.rebuild()
         self.page_title.setText(PAGES[index][0])
         self.page_hint.setText(PAGE_HINTS[index])
@@ -2532,6 +2585,40 @@ class MainWindow(Phase3Mixin, QMainWindow):
     def show_page(self, index: int) -> None:
         """Switch the sidebar and the page stack to page ``index``."""
         self.sidebar.set_current(index)
+
+    def practice_library_names(self) -> list[str]:
+        """Every song in the Library, sorted for the Practice picker."""
+        return sorted((name for name in self._library.names() if name), key=str.casefold)
+
+    def practice_song(self, name: str) -> None:
+        """Load one Library song into Practice without touching the Play editor."""
+        path = storage.song_path(self._folder, name)
+        try:
+            song = storage.read_song(path)
+        except OSError as exc:
+            self._set_diag(f"Could not read '{name}': {exc}")
+            return
+        if not song.sheet.strip():
+            self._set_diag(f"'{name}' has no notes to practice.")
+            return
+        self.stop()                              # no run (and no count-in) may send a key now
+        self.practice_page.load_sheet(song.sheet, title=name)
+        self.show_page(1)
+        self.practice_page.focus_start()
+        self._touch_recent(name)
+        self._set_diag(f"Practice: {name}. Nothing is sent to the game.")
+
+    def practice_current_sheet(self) -> None:
+        """Send the active Play sheet to the Practice page and show it."""
+        text = self.editor.toPlainText()
+        if is_placeholder(text) or text.strip() == DEFAULT_TABS[0].strip():
+            self._set_diag("Paste a sheet or load a song before Practice.")
+            return
+        self.stop()                              # no run (and no count-in) may send a key now
+        self.practice_page.load_sheet(text)
+        self.show_page([name for name, _icon in PAGES].index("Practice"))
+        self.practice_page.focus_start()
+        self._set_diag("Practice: every key waits for you, and no key is sent to the game.")
 
     # ------------------------------------------------------------- theme
 
@@ -2561,9 +2648,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
         def apply() -> None:
             manager.configure(th, radius=self._radius)
             pal = manager.palette
+            self._apply_window_icon(pal)
             for ed in self.editors:
                 ed.set_colors(pal.accent, pal.on_accent)
             self._hud.set_theme(th, self._radius)
+            if self.isVisible():
+                self._apply_title_bar()
 
         if animate and self.isVisible():
             crossfade(self.centralWidget(), apply)
@@ -2715,6 +2805,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         return geo.width(), geo.height()
 
     def _apply_window_size(self, size: tuple[int, int] | None = None, restore_pos: bool = False) -> None:
+        if self.isFullScreen():
+            return                                   # full screen owns the state until it is left
         mode = self._layout_mode
         avail = self._screen_avail()
         scale = manager.metrics.scale
@@ -2758,7 +2850,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.tune_btn.setVisible(not spec.drawer_pinned)
         self._silent(self.tune_btn, lambda: self.tune_btn.setChecked(False))
         self.drawer.set_open(spec.drawer_pinned, animate=not initial)
-        if not initial and (self.isMaximized() or self.isMinimized()):
+        if not initial and (self.isMaximized() or self.isMinimized() or self.isFullScreen()):
             # A mode change owns the window state: a hidden frame must go back to
             # normal before it is resized, or leaving the Mini Player painted only
             # a corner of a maximized window. A UI-scale change must not do this.
@@ -2836,13 +2928,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         tight = is_open and not MODES[self._layout_mode].drawer_pinned
         for btn, hint in ((self.play_btn, "F4"), (self.pause_btn, "F3"), (self.stop_btn, "F5")):
             btn.set_hint("" if tight else hint)      # key caps would not fit next to the open panel
-        if tight and self.isVisible():
+        if tight and self.isVisible() and not self.isFullScreen():
             need = round(MODES["compact"].min_size[0] * 1.3 * manager.metrics.scale)
             if self.width() < need:                  # make room instead of squeezing the sheet
                 self.resize(min(need, self._screen_avail()[0]), self.height())
 
     def _save_window_geometry(self) -> None:
-        if self._layout_mode == "mini" or not self.isVisible():
+        if (self.isFullScreen() or self._layout_mode == "mini"
+                or not self.isVisible()):
             return
         self._prefs.set_window_maximized(self._layout_mode, self.isMaximized())
         geo = self.normalGeometry() if self.isMaximized() else self.geometry()
@@ -2860,6 +2953,45 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._size_timer.start()
 
     # ------------------------------------------------------------- HUD + window toggles
+
+    def toggle_fullscreen(self) -> None:
+        """F11: use the whole screen, or return to the window (Esc also leaves)."""
+        if self.isFullScreen():
+            self.leave_fullscreen()
+            return
+        if not self.isVisible() or self._layout_mode == "mini":
+            return
+        self._fullscreen_was_max = self.isMaximized()
+        self._size_timer.stop()
+        self.showFullScreen()
+
+    def leave_fullscreen(self) -> None:
+        """Leave full screen and restore the window, or its maximized state."""
+        if not self.isFullScreen():
+            return
+        if self._fullscreen_was_max:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._apply_window_size()          # a scale change made in full screen applies now
+        self._relayout_after_show()
+
+    def _apply_window_icon(self, pal=None) -> None:
+        """Draw the app mark in the active theme for the title bar and taskbar."""
+        pal = pal or manager.palette
+        icon = brand_icon(pal.accent, pal.accent2, pal.on_accent)
+        self.setWindowIcon(icon)
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(icon)
+
+    def _apply_title_bar(self) -> None:
+        """Paint the native Windows caption in the theme colours (Win11)."""
+        if not win_chrome.supported():
+            return
+        pal = manager.palette
+        win_chrome.apply(int(self.winId()), dark=not pal.light, caption=pal.bg,
+                         text=pal.text, border=pal.border)
 
     def _sync_appearance_controls(self) -> None:
         self.scale_combo.blockSignals(True)
@@ -2911,6 +3043,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         super().showEvent(event)
         if self._topmost:
             set_window_topmost(self, True)
+        self._apply_title_bar()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt's own name
+        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
+            self.leave_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _toggle_hud(self, on: bool) -> None:
         self._hud.setVisible(on)
@@ -2934,6 +3074,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._editor_dialog.close()
         self.mini.hide()
         self._hud.save_geometry(self._settings)
+        if hasattr(self, "practice_page"):
+            self.practice_page.shutdown()
         self._lib_state.save()
         self._hud.close()
         self._settings.sync()

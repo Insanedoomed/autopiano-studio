@@ -69,7 +69,7 @@ def main() -> int:
     win.show_page(0)
     app.processEvents()
     win.grab().save(str(out / "screenshot.png"))
-    win.show_page(1)
+    win.show_page(2)
     app.processEvents()
     win.grab().save(str(out / "screenshot-library.png"))
     win.show_page(0)

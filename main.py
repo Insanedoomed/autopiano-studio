@@ -41,7 +41,7 @@ import version
 import welcome as welcome_mod
 from audio import AudioOutput, SynthBackend, SwitchBackend
 from engine import Engine, EngineSignals, InputBackend, Win32Input
-from hotkey_ui import DEFAULTS, binding_name, parse_binding
+from hotkey_ui import DEFAULTS, FULLSCREEN_VK, binding_name, parse_binding
 from hud import HudOverlay
 from ui import MainWindow
 
@@ -88,7 +88,7 @@ class HotkeyManager(QObject):
             if name not in self._vk or not value:
                 continue
             mods, vk = _binding_pair(value)
-            if vk:
+            if vk and not (mods == 0 and vk == FULLSCREEN_VK):   # F11 is window-local
                 self._vk[name] = vk
                 self._mods[name] = mods
 
@@ -113,7 +113,12 @@ class HotkeyManager(QObject):
 
     def set_bindings(self, bindings: dict) -> None:
         """Rebind every action at runtime (the hotkey thread re-registers them)."""
-        self._pending = {name: _binding_pair(vk) for name, vk in bindings.items() if vk}
+        pending = {}
+        for name, value in bindings.items():
+            pair = _binding_pair(value)
+            if pair[1] and pair != (0, FULLSCREEN_VK):          # F11 is window-local
+                pending[name] = pair
+        self._pending = pending
         if self._tid:
             self._user32.PostThreadMessageW(self._tid, _WM_APP_REBIND, 0, 0)
 

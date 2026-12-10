@@ -283,7 +283,7 @@ class AboutInstallTests(WindowCase):
 
     def test_about_page_has_install_and_uninstall(self) -> None:
         win = self.make()
-        win.show_page(3)
+        win.show_page(4)
         self.pump(3)
         self.assertEqual(win.install_btn.text(), "Install for this PC")
         self.assertEqual(win.uninstall_btn.text(), "Uninstall")

@@ -402,6 +402,15 @@ def _tag(p: QPainter, c: QColor) -> None:
     p.drawEllipse(QPointF(8.2, 8.7), 1.5, 1.5)
 
 
+def _practice(p: QPainter, c: QColor) -> None:
+    """A target: practice aims at one small step at a time."""
+    _stroke(p, c)
+    p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+    p.drawEllipse(QPointF(12, 12), 4.6, 4.6)
+    _fill(p, c)
+    p.drawEllipse(QPointF(12, 12), 1.4, 1.4)
+
+
 _ICONS: dict[str, Drawer] = {
     "play": _play, "pause": _pause, "stop": _stop, "repeat": _repeat, "power": _power,
     "note": _note, "library": _library, "sliders": _sliders, "palette": _palette,
@@ -412,7 +421,7 @@ _ICONS: dict[str, Drawer] = {
     "edit": _edit, "archive": _archive, "queue": _queue, "pin": _pin, "eye": _eye, "move": _move,
     "layout_full": _layout_full, "layout_compact": _layout_compact, "layout_mini": _layout_mini,
     "hud": _hud, "tune": _tune, "star": _star, "star_fill": _star_fill, "history": _history,
-    "search": _search, "shuffle": _shuffle, "tag": _tag,
+    "search": _search, "shuffle": _shuffle, "tag": _tag, "practice": _practice,
 }
 
 ICON_NAMES: tuple[str, ...] = tuple(_ICONS)
@@ -452,6 +461,19 @@ def icon_pixmap(name: str, color: QColor | str, size: int, dpr: float = 1.0) -> 
 def icon(name: str, color: QColor | str, size: int = 24) -> QIcon:
     """A ``QIcon`` (for menus, the tray ...)."""
     return QIcon(icon_pixmap(name, color, size, 2.0))
+
+
+def brand_icon(c1: QColor | str, c2: QColor | str, ink: QColor | str) -> QIcon:
+    """The app mark in theme colours, at every Windows title-bar and taskbar size."""
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        draw_brand(p, QRectF(0, 0, size, size), c1, c2, ink)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 def draw_brand(p: QPainter, rect: QRectF, c1: QColor | str, c2: QColor | str, ink: QColor | str) -> None:

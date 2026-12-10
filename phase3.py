@@ -836,7 +836,11 @@ class Phase3Mixin:
         out: dict[str, str] = {}
         for name, default in defaults.items():
             raw = self._prefs.text(self._binding_key(preset, name), default) or default
-            out[name] = raw if hotkey_ui.parse_binding(raw) else default
+            parsed = hotkey_ui.parse_binding(raw)
+            # A saved plain F11 belongs to the window's full-screen key (and the
+            # game's own F11), so an old file falls back to that action's default.
+            out[name] = (raw if parsed and not hotkey_ui.is_local_key(*parsed)
+                         else default)
         return out
 
     def _store_bindings(self, preset: str, bindings: dict[str, str]) -> None:
@@ -879,6 +883,9 @@ class Phase3Mixin:
         if dialog.exec() != hotkey_ui.KeyCaptureDialog.DialogCode.Accepted or dialog.vk is None:
             return
         mods = hotkey_ui.SAFE_MODS if self._hotkey_preset == "safe" else 0
+        if hotkey_ui.is_local_key(mods, dialog.vk):
+            self._set_diag("F11 is reserved for full screen in this window. Choose another key.")
+            return
         text = hotkey_ui.binding_name(mods, dialog.vk)
         taken = next((n for n, bound in self._hotkey_bindings.items()
                       if n != name and bound == text), "")
