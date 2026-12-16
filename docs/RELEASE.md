@@ -44,8 +44,10 @@ dist\AutoPianoStudio-portable\AutoPianoStudio.exe --selftest
 powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
 ```
 
-The local `dist-v16` handoff is built with Python 3.12.10. Do not upload it as the release assets;
-the CI build uses Python 3.13 and produces the files in `dist/`.
+The local `dist-v16` handoff is built with Python 3.12.10. The V1.6 release assets came from
+`dist-v16`, not from CI: the CI run for tag `v1.6` passed its tests and build, but its `release`
+job was cancelled, so it did not upload files. The assets were uploaded by hand. A CI-built
+release uses Python 3.13 and produces the files in `dist/`.
 
 The installer build needs Inno Setup 6 (install it from <https://jrsoftware.org/isdl.php>); the app
 itself does not. Then the zip and checksums (PowerShell):
