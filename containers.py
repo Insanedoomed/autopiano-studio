@@ -381,9 +381,9 @@ class Sidebar(QWidget, _StyledMixin):
             b.page_active = i == index
             b.update()
         self._current = index
-        self._move_pill(animate and changed)
         if changed:
-            self.currentChanged.emit(index)
+            self.currentChanged.emit(index)     # show the page before the pill starts moving
+        self._move_pill(animate and changed)
 
     def _move_pill(self, animate: bool) -> None:
         if not 0 <= self._current < len(self._pages):
@@ -446,7 +446,13 @@ class Sidebar(QWidget, _StyledMixin):
 
 
 class PageStack(QStackedWidget):
-    """``QStackedWidget`` that fades the incoming page in."""
+    """``QStackedWidget`` that crossfades from the old page to the new one.
+
+    The old page is grabbed once and shown over the new page as a fading
+    snapshot. The new page is fully live from the first frame, so its own
+    painting never runs through an opacity effect (that made the switch stutter
+    on a busy page).
+    """
 
     def __init__(self, parent: QWidget | None = None, *, opaque: bool = False) -> None:
         super().__init__(parent)
@@ -457,7 +463,7 @@ class PageStack(QStackedWidget):
             # full repaint that showed as a white flash when animations were off.
             self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self._fx_anim: QPropertyAnimation | None = None
-        self._fx_page: QWidget | None = None
+        self._fx_overlay: QLabel | None = None
 
     def paintEvent(self, event) -> None:  # noqa: N802
         if self._opaque:
@@ -467,40 +473,80 @@ class PageStack(QStackedWidget):
         super().paintEvent(event)
 
     def _finish_fade(self) -> None:
+        """Stop a running crossfade and remove its snapshot now."""
         if self._fx_anim is not None:
             self._fx_anim.stop()
             self._fx_anim = None
-        if self._fx_page is not None:
+        overlay = self._fx_overlay
+        self._fx_overlay = None
+        if overlay is not None:
             try:
-                self._fx_page.setGraphicsEffect(None)
+                overlay.hide()
+                overlay.deleteLater()
             except RuntimeError:
                 pass
-            self._fx_page = None
+
+    def _end_fade(self, anim: QPropertyAnimation, overlay: QLabel) -> None:
+        """Forget a finished snapshot (a newer fade may have replaced it)."""
+        if self._fx_anim is anim:
+            self._fx_anim = None
+        if self._fx_overlay is overlay:
+            self._fx_overlay = None
+        try:
+            overlay.deleteLater()
+        except RuntimeError:
+            pass
 
     def finish_transition(self) -> None:
         """Land the current page at full opacity (the Animations switch just went off)."""
         self._finish_fade()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._finish_fade()               # a snapshot at the old size would be clipped
 
     def setCurrentIndex(self, index: int) -> None:  # noqa: N802
         if index == self.currentIndex() or not manager.animations or not self.isVisible():
             self._finish_fade()
             super().setCurrentIndex(index)
             return
-        self._finish_fade()
         page = self.widget(index)
         if page is None:
             return
-        fx = QGraphicsOpacityEffect(page)
-        fx.setOpacity(0.0)
-        page.setGraphicsEffect(fx)
+        if self._fx_overlay is not None:
+            # A fade is still running. Capture the page area as it looks right
+            # now (the old picture already mixed with the page behind it), so
+            # the next fade starts from what the eye sees, not from a jump to
+            # the page in between.
+            snapshot = self.grab()
+        else:
+            old = self.currentWidget()
+            if old is None or old is page:
+                super().setCurrentIndex(index)
+                return
+            snapshot = old.grab()
+        self._finish_fade()
         super().setCurrentIndex(index)
-        anim = QPropertyAnimation(fx, b"opacity", self)
+        if snapshot.isNull():
+            return
+        overlay = QLabel(self)
+        overlay.setPixmap(snapshot)
+        overlay.setGeometry(self.rect())
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        overlay.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        overlay.setScaledContents(False)
+        overlay.show()
+        overlay.raise_()
+        fx = QGraphicsOpacityEffect(overlay)
+        fx.setOpacity(1.0)
+        overlay.setGraphicsEffect(fx)
+        anim = QPropertyAnimation(fx, b"opacity", overlay)
         anim.setDuration(manager.metrics.ms("base"))
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(self._finish_fade)
-        self._fx_anim, self._fx_page = anim, page
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        anim.finished.connect(lambda: self._end_fade(anim, overlay))
+        self._fx_anim, self._fx_overlay = anim, overlay
         anim.start()
 
     def setCurrentWidget(self, widget: QWidget) -> None:  # noqa: N802

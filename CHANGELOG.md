@@ -1,5 +1,137 @@
 # Changelog
 
+## V1.6 - 2026-12-12 (local build; not published)
+
+### More ways to find, shape and learn a song
+
+* **Ctrl+K command palette.** One search box for every page, the main actions (Play, Stop,
+  Preview, HUD, themes, Save, Open, MIDI, Practice, backup, the Mini Player and more) and every
+  Library song. The search icon beside the theme chip opens it too. Type a few letters, move with
+  Up/Down, press Enter. It is window-local, so it needs no global hotkey and always works while the
+  app has the focus.
+* **Song notes.** The Song card has a **Note** line. It is saved in the song header as `note:`,
+  returns when the song loads, and is kept per track. V1 ignores the line and plays the file
+  exactly as before.
+* **Practice records.** Finishing a whole Library song now saves its best accuracy, best streak,
+  pass count and date in `practice_records.json`. Only a clean whole-song pass with at least one key
+  press counts: stopping early, skipping any step or practicing a range writes nothing. A skipped
+  step still shows in the pass summary, and the end message says why no record was set. The card can
+  clear one record; a song rename carries it and a delete removes it.
+* **Beats per bar.** The metronome counts 1-12 beats in a bar and accents beat 1, so 3/4, 6/8 and
+  other bars click correctly. The value is saved and follows a tempo change.
+* **In-game practice stays quiet in the app.** A key you press in the game no longer sounds
+  through the app as well: the game plays it. Keys pressed or clicked in the app still sound,
+  **Listen** still plays a step, the automatic step aid pauses in game mode, and a wrong key still
+  flashes red on the HUD.
+* **Three more themes.** Lavender, Citrine and Rose Gold each carry their own HUD palette, for
+  **36 built-in themes**. F9, the theme chip and the theme card all see them.
+* **Smooth page switches.** A page change now fades a snapshot of the old page over the new one, so
+  the new page stays fully live and typing or scrolling never runs through a blur. A second switch
+  during that fade starts from the mixed picture on screen, so quick clicks do not jump to the page
+  in between. The sidebar pill and the fade start together, and the Library table is not rebuilt
+  again on every visit, so the switch starts at once.
+* **Practice says how to play.** A hint under the piano says to click any key to play and hear it.
+  It hides during a lesson, when the next note is the prompt.
+* **Your own piano keys.** Put a folder of recorded keys in **Piano_Sound** (one file per key,
+  named like `A4vH.flac`; H is loud, L is soft), then click **Piano sound > Reload** in Learning
+  aids. The app reads the files on this PC, gives every key the nearest recorded key and shifts it
+  to the right pitch, so the piano plays your samples. The first start converts the keys once and
+  saves the bank in a `.key-cache` folder next to the keys, so later starts play them at once
+  instead of waiting.
+* **SoundFont (SF2) files.** Put a `.sf2` file in **Piano_Sound** (for example
+  `YDP Grand Piano.sf2`) and click **Piano sound > Reload**. A new SoundFont is picked and
+  loaded for you. The app reads the piano preset (bank 0, or the first piano preset), uses its
+  loud and soft velocity layers, gives every key C2-C7 the nearest sample and shifts it to the
+  right pitch. The first load converts the keys once into a `.key-cache` bank next to the file,
+  so later starts are instant. A file that is not a valid SoundFont is named with the reason.
+* **SFZ files.** Put an `.sfz` file with its samples in **Piano_Sound** (or in a folder in it)
+  and click **Piano sound > Reload**. The app reads the regions, includes and groups, uses the
+  loud and soft velocity layers and gives every key C2-C7 the nearest sample, shifted to the right
+  pitch. The first load converts the keys once into `.key-cache`, so later starts are instant. A
+  file that is not a valid SFZ file is named with the reason.
+* **Smooth sound switches.** Switching a sound no longer clears the old keys first: the app
+  reads every new key, swaps the whole bank in one step and fades notes still ringing, so no key
+  plays a mix of two sounds or falls back to Retro while a set loads. Test and Play wait a
+  moment after a switch (and while a sound loads), and the button says **Wait** until it is
+  ready. After a switch to Retro, its Test chord and the open sheets are built gently in the
+  background, so Test answers at once and a short song starts with no pause. A longer sheet says
+  **Preparing Retro...** and starts as soon as its keys are ready while the window stays live.
+  The synth warmup also gives the window and audio thread a turn between notes.
+* **Sound fonts inside the app.** The **Legacy Grand Piano** key samples now ship inside the app.
+  On start the app installs them in `Piano_Sound` and puts back any missing file, so a new install
+  can switch between it and Retro at once. It never overwrites your own files. Add your own `.sf2`,
+  `.sfz` or sample folder to `Piano_Sound`, click **Folder** and **Reload** on the Preview card or
+  in Learning aids, and pick it in either **Piano sound** picker.
+* **Dynamics from the H and L recordings.** Every recorded note can have a loud `vH` file and a
+  soft `vL` file. Preview plays the loud H file for every note, the same one a Practice key press
+  plays, so the two tabs sound like one piano. Practice plays the quieter L for a chord that follows
+  the keys and for a wrong or repeated key, so it is not one flat level. A soft recording is mixed
+  about 30% below the loud one, and a note without an L file still uses its H file.
+* **Preview sounds like a piano, not a plink.** A recorded key now rings for about 0.85 s, like a
+  press on the Practice tab, instead of stopping dead at the end of a short step. A fast step gets
+  a shorter ring, so 16th notes do not pile up to the voice limit and turn muddy; a Retro (synth)
+  key still ends exactly at its step.
+* **A Test button beside the Preview piano sound picker.** It plays a short C E G chord through
+  the same path as a Preview run and says which key sample it used, for example "Legacy Grand
+  Piano, loud (H) key B3vH.flac", so you can hear the sound without starting a song. If the key
+  set is not fully loaded, it says that instead and asks for Reload; pressing Test during a run
+  stops that run first.
+* **Legacy Grand Piano is the main sound.** The sample folder is now
+  `Piano_Sound/Legacy Grand Piano`. The first start with it makes it the saved sound once, even
+  over an older Retro choice; after that the picker choice is kept. A Preview run will not start
+  on Retro while a key set is chosen but not loaded: it waits for the keys or says what to do. The
+  built-in sound is named **Retro** in both pickers instead of Studio piano. The Practice button
+  that switches back to it says **Use Retro**, so it no longer looks like the sound that is playing.
+  Each folder in `Piano_Sound` is its own soundfont; a **Piano sound** picker on the Preview card
+  (Play page) and in Practice switches between them and Retro, keeps both pickers in
+  sync, and saves the choice. Preview and Practice use the same sound.
+  One MP3, WAV, OGG, FLAC, M4A, AAC or OPUS recording also works: the app copies the recording's
+  piano tone onto its own notes, and keeps that match until the file changes.
+* **A random pick and a fuller tray.** The palette has **Load a random song**, and the tray menu
+  adds **Stop** and **Open songs folder**.
+
+### F2 and the other F-keys stay reliable
+
+* **F2 Preview now recovers its key.** If another program owns F2 at launch, the app says so and
+  retries the failed keys every few seconds for about a minute, then reports when they work again,
+  instead of leaving Preview dead for the whole session.
+* **The F-keys work while the window has the focus, even when they cannot be global.** A key that
+  another app owns (or a suspended hotkey) still runs its action in this window, so F2 Preview is
+  always reachable. Holding a key does not repeat the toggle, and the safe preset needs Ctrl+Alt
+  exactly as before.
+* **A saved Preview switch also sets the audio route at launch.** The switch used to come back on
+  screen while the first run still sent keys to the game, so the first F2 press looked broken; the
+  card, the first run and the key now agree.
+* **Preview says it is on.** The header label changes from **Preview** to **Preview on** on every
+  page, not only in the Studio card.
+
+### The picked game and its keys
+
+* **The administrator warning checks the picked game.** If the game runs as administrator and this
+  app does not, the warning now appears when you pick the window and when you click Play, even when
+  this app is in front. Windows ignores keys from a normal program in that case.
+* **Retry keys.** A key another program owns is retried for about a minute, then the app says it
+  stopped. The Hotkeys page now has **Retry keys**, which tries again for another minute without a
+  restart.
+
+### Browse SheetMusicGo from the track tab
+
+* **Browse and paste a sheet.** **Browse** on the Play page opens
+  <https://www.sheetmusicgo.com/en/robloxpiano> in the browser. Press **Copy** on a song there,
+  then **Paste**; the sheet lands in the current track. The site copy is read as it was
+  written, so dots and brackets keep their meaning, even when the song is short. A new sheet
+  clears the old song link and Match length. The browser does the browsing; the app reads only
+  the copied text.
+* **Open one song link.** Paste a link to a SheetMusicGo song in the new link box and press
+  **Open**. The app opens that page in your browser; another site is refused.
+* **Paste timing.** Select a site line like `01:29 · 120 BPM` and press **Paste timing** in the
+  Tempo card. The app fills Target BPM and Match length; the length sets the exact BPM, and
+  `00:00` is ignored. The site's **Copy** button copies only the sheet, so select the timing line
+  itself; a page-wide copy is rejected instead of using the wrong time. **Undo** restores the
+  tempo and length from before the paste.
+* **Keep the source and length.** The song link and Match length are saved in the song header
+  and come back when the song loads. Older files keep loading exactly as before.
+
 ## V1.5 - 2026-12-10
 
 ### Practice mode: the sheet becomes a lesson

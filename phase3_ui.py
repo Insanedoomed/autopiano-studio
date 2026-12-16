@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtWidgets import QLabel, QLineEdit, QListWidget, QVBoxLayout
 
 import hotkey_ui
+import piano_sound
 from containers import Card
 from style import manager
 from ui_helpers import hbox as _hbox, label as _caption, wrap as _wrap
-from widgets import AccentSlider, Button, Combo, KeyCap, SettingRow, Toggle, field
+from widgets import AccentSlider, Button, Combo, KeyCap, SettingRow, Spin, Toggle, field
 
 if TYPE_CHECKING:
     from ui import MainWindow
@@ -42,6 +43,49 @@ def preview_card(win: "MainWindow") -> Card:
     win.count_check = win.count_row.toggle
     for row in (win.preview_row, win.metro_row, win.count_row):
         card.add(row)
+    win.beats_spin = Spin()
+    win.beats_spin.setRange(1, 12)
+    win.beats_spin.setValue(4)
+    win.beats_spin.setToolTip("How many beats the metronome counts in a bar; beat 1 gets the "
+                               "accent. Four is the usual 4/4.")
+    win.beats_spin.valueChanged.connect(win.on_metronome_beats)
+    card.add(field("Beats per bar", win.beats_spin,
+                   "The first click of each bar is louder (3 for a waltz, 6 for 6/8)."))
+    win.preview_sound_combo = Combo()
+    win.preview_sound_combo.setToolTip("The sound Preview plays; Practice uses the same one")
+    win.preview_sound_combo.currentIndexChanged.connect(win.on_preview_sound)
+    win.preview_test_btn = Button("Test", "play", variant="ghost", size="sm")
+    win.preview_test_btn.setToolTip("Play a short C E G chord with this sound through the same "
+                                    "path Preview uses, and show which key sample it played")
+    win.preview_test_btn.clicked.connect(win.on_preview_test)
+    sound_row = _hbox(0.75)
+    sound_row.addWidget(win.preview_sound_combo, 1)
+    sound_row.addWidget(win.preview_test_btn)
+    card.add(field("Piano sound", _wrap(sound_row),
+                   "Retro is the built-in sound. The app includes Legacy Grand Piano. "
+                   "Each key folder, SoundFont file (.sf2) or SFZ file (.sfz) is its own "
+                   "soundfont; use Folder to add your own and Reload to load it. The first "
+                   "load can take a few seconds. Wait a moment after a switch, then Test "
+                   "plays a C E G chord."))
+    sound_tools = _hbox(0.75)
+    win.preview_sound_folder_btn = Button("Folder", variant="secondary", size="sm")
+    win.preview_sound_folder_btn.setToolTip("Open Piano_Sound; put your own key folder, "
+                                              "SoundFont (.sf2) or SFZ (.sfz) file there")
+    win.preview_sound_folder_btn.clicked.connect(win.on_preview_sound_folder)
+    win.preview_sound_reload_btn = Button("Reload", "refresh", variant="secondary", size="sm")
+    win.preview_sound_reload_btn.setToolTip("Read Piano_Sound again and load a new or "
+                                              "changed sound at once")
+    win.preview_sound_reload_btn.clicked.connect(win.on_preview_sound_reload)
+    sound_tools.addWidget(win.preview_sound_folder_btn)
+    sound_tools.addWidget(win.preview_sound_reload_btn)
+    sound_tools.addStretch(1)
+    card.add(sound_tools)
+    win.preview_sound_status = _caption("", "hint")
+    win.preview_sound_status.setObjectName("hint")
+    win.preview_sound_status.setWordWrap(True)
+    card.add(win.preview_sound_status)
+    piano_sound.changed_signal().connect(win.on_sound_changed)
+    win._sync_preview_sound()
     win.preview_check.toggled.connect(win.on_preview)
     win.metro_check.toggled.connect(win.on_metronome)
     win.count_check.toggled.connect(win.on_count_in)
@@ -172,7 +216,8 @@ def hotkey_bindings(win: "MainWindow") -> QWidget:
     col.addWidget(_label("Press Change and then the new F-key. Hotkeys are F1-F24 only: the "
                           "piano plays letters as notes, so a letter hotkey would take that note "
                           "from the game. Bindings are saved and used at once, and again on the "
-                          "next launch.", "hint"))
+                          "next launch. Ctrl+K (command palette) and F11 (full screen) are "
+                          "window-local and are not global hotkeys.", "hint"))
     win.hotkey_safe_toggle = Toggle("Safe preset: Ctrl+Alt+F2-F10")
     win.hotkey_safe_toggle.setToolTip("For games that use F2-F10 themselves: with Ctrl+Alt added, the "
                                       "game keeps its keys and the hotkeys still work.")

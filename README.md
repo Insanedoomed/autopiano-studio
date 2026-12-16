@@ -2,8 +2,8 @@
 
 A Windows auto-piano player for games and virtual pianos: write or import a sheet, pick the game
 window, press **Play**. Python + PySide6, Win32 `SendInput` scan codes, global hotkeys, a HUD overlay,
-a preview synth, a practice mode that teaches the same sheet key by key, 33 themes, a library with
-setlists and version history, MIDI import and an editor.
+a preview synth, a practice mode that teaches the same sheet key by key, 36 themes, a command
+palette, a library with setlists and version history, MIDI import and an editor.
 
 [![CI](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml/badge.svg)](https://github.com/Insanedoomed/autopiano-studio/actions/workflows/codeql.yml)
@@ -70,7 +70,7 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 
 ## A look around
 
-Six pages, one window. These V1.5 screenshots use the Stealth theme.
+Six pages, one window. These captures use the Stealth theme.
 
 <p>
   <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="100%" alt="The Play page in V1.5: the sheet editor, the transport and the Song card"></a>
@@ -86,11 +86,26 @@ can go to Practice, where the app waits for every key.
 **Practice** (V1.5): load a song from the Library or paste a sheet, press Start practice, and play
 the lit keys. Click a key on the on-screen piano if you prefer the mouse. The app waits for every
 note, so the same sheet that plays the game can teach it. Every key you press sounds through the
-Preview synth, right or wrong; a wrong key is softer. Before a pass, the same piano plays any key
-you click or press, so you can try the app on its own. A **Volume** slider with a percentage and a
+Preview synth, right or wrong; a wrong key is softer. Keys you press in the game stay silent here,
+because the game plays them. Before a pass, the same piano plays any key you click or press, so you
+can try the app on its own; a hint under the piano says so. A **Volume** slider with a percentage and a
 **Test sound** button sit in Learning aids; there is no separate sound switch, and Volume 0 is
 silent. **Test sound** raises a 0 Volume and plays a chord; if you still hear nothing, check Windows
-volume, mute and the output device. **Practice over the game**
+volume, mute and the output device. **Piano sound** comes with **Legacy Grand Piano**: the app
+installs its key samples into `Piano_Sound` on start and puts back any missing file, without
+overwriting your files. It can also play your own recorded keys: put a folder of key samples (one
+file per key, named like `A4vH.flac`) in the folder that **Folder** opens and click **Reload**.
+Each piano key then plays the nearest recorded key, shifted to the right pitch. The
+first start converts the keys once and saves them in a `.key-cache` folder next to the keys, so
+later starts play them at once. Each folder in `Piano_Sound` is its own soundfont. A **SoundFont
+file (`.sf2`)** or an **SFZ file (`.sfz`)** works too: put it in `Piano_Sound` (or a folder in
+it; keep the SFZ samples where the file points to them) and click **Reload**; the app uses its
+piano zones' loud and soft samples, and a new file is picked and loaded for you. The **Piano
+sound** picker sits on the Play page's **Preview** card and in Practice; both pickers stay in
+sync, and the choice is remembered on the next start. One
+piano recording also works: the app copies its tone to the whole piano. Files stay on this PC and
+are never uploaded.
+**Practice over the game**
 also shows the next note and keys in a small always-on-top HUD. Pick the game window with **Game**,
 and it reads keys only while that window is in front. Practice still sends no key.
 
@@ -111,7 +126,7 @@ pitch, chords and Preview.
   <a href="docs/screenshot-hotkeys.png"><img src="docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page, with every hotkey and the safe preset"></a>
 </p>
 
-**Appearance** (left) and **Hotkeys** (right): 33 built-in themes plus your own, layout modes and the
+**Appearance** (left) and **Hotkeys** (right): 36 built-in themes plus your own, layout modes and the
 HUD; every hotkey, including F2 Preview, the header's F11 Full screen cap and the safe
 Ctrl+Alt+F2-F10 preset.
 
@@ -129,7 +144,7 @@ Ctrl+Alt+F2-F10 preset.
 4. Click into the game, then press **F4** (Play). A 3-2-1 count-in gives you time to switch windows.
 5. **F5** stops; **F6** (Panic) stops instantly and releases every key.
 6. **F2** turns Preview (the sheet through your speakers) on or off, **F7** shows the HUD overlay,
-   **F9** cycles themes, **F10** moves the HUD.
+   **F9** cycles themes, **F10** moves the HUD. **Ctrl+K** searches every page, action and song.
 7. Press **Save a copy** before editing a song you care about; the original is never touched.
 8. Everything is stored in `%LOCALAPPDATA%\AutoPianoStudio` - the Song card opens it.
 
@@ -149,12 +164,16 @@ Nothing is sent to the game.
 | F6 | Panic stop (stops at once and releases every key) |
 | F7 | Show / hide the HUD overlay |
 | F8 | Suspend / resume all hotkeys (F8 itself stays active) |
-| F9 | Cycle theme (all 33 themes plus your own) |
+| F9 | Cycle theme (all 36 themes plus your own) |
 | F10 | HUD edit mode (drag to move, drag the corner to resize) |
+| Ctrl+K | Command palette: search pages, actions and every Library song (window focus) |
 
 Every hotkey can be changed on the **Hotkeys** page (press *Change*, then the new F-key). Hotkeys are
 **F1-F24 only**, because the piano plays letters and digits as notes: a letter hotkey would take that
-note from the game. Bindings are saved in `autopiano_settings.ini` and re-registered at once.
+note from the game. Bindings are saved in `autopiano_settings.ini` and re-registered at once. If
+another program owns a key, the app retries it for about a minute and says when it works again; the
+same F-key also works in this window while it has the focus, even when the global key is taken.
+**Ctrl+K** and **F11** are window-local shortcuts, so they never take a key from the game.
 
 If a game uses F2-F10 itself, turn on the **Safe (Ctrl+Alt+F2-F10)** preset on the Hotkeys page. It is
 opt-in and keeps its own bindings, so your F-key layout is never changed silently.
@@ -182,6 +201,7 @@ Inside it:
 * the song `.txt` files (the library only lists `*.txt` directly in this folder),
 * `autopiano_settings.ini` - theme, layout, window sizes, hotkeys,
 * `autopiano_library.json` - favorites, recents, setlists index,
+* `practice_records.json` - best practice results per song,
 * `autopiano_games.json` - your game profiles,
 * `Setlists/`, `Custom_Themes/`, `.history/` (previous versions), `Backup_Archive/`,
 * `Exports/` - the default place for exported files,
@@ -263,16 +283,76 @@ the Library page), send the Play sheet, or paste a sheet. A 61-key piano lights 
 * **Layout modes** (Appearance > Layout): *Full Studio*, *Compact* (icon rail, the Tune button slides
   the Song/Tempo/Loop panel in) and a tiny always-on-top *Mini Player*.
 * **UI scale:** Auto, or 75 % - 200 %. Applies live.
-* **33 themes** (the original nine unchanged), a theme editor with live preview and JSON
+* **36 themes** (the original nine unchanged), a theme editor with live preview and JSON
   import/export. Custom themes are saved as `Custom_Themes/<name>.json`. V1.4 adds Cobalt, Sakura
-  Night, Copper, Abyss, Porcelain and Cloud, each with its own HUD skin. The theme chip in the
-  header shows the live skin and opens the Theme card from any page; a stock V1.3.6 profile gets
-  Cobalt once on the first V1.4 run, and F9 always cycles them all.
+  Night, Copper, Abyss, Porcelain and Cloud; V1.6 adds Lavender, Citrine and Rose Gold, each with
+  its own HUD skin. The theme chip in the header shows the live skin and opens the Theme card from
+  any page; a stock V1.3.6 profile gets Cobalt once on the first V1.4 run, and F9 always cycles
+  them all.
 * **HUD 2.0:** Full, Bar, Keys and Roll styles, S/M/L/XL presets, per-theme key colours and
   note-block styles.
 * **Library:** search, *All / Favorites / Recent / Variants*, grouping by category, sortable columns,
   favorites, multi-select (Load, Queue, Favorite, Rename, Version history, Delete, Export). Variants
   are songs whose names say so or whose notes overlap; they get a x2 badge.
+* **Command palette (V1.6):** press **Ctrl+K**, or click the search icon beside the theme chip, for
+  one search box over every page, the main actions and every Library song. Type a few letters, move
+  with Up/Down and press Enter. It is window-local, so it needs no global hotkey and never takes a
+  key from the game.
+* **Song notes (V1.6):** the Song card's **Note** line is saved in the song header as `note:` and
+  comes back on load, per track. Use it for a game's octave, a hard intro or a reminder. V1 ignores
+  the line.
+* **Your own piano keys (V1.6):** **Piano sound** in Learning aids has **Folder**, **Reload**, a
+  **Piano sound** picker and **Retro** (the built-in piano). The app includes **Legacy Grand
+  Piano** and installs it in `Piano_Sound` on start, so a new install can switch between it and
+  Retro at once. It only adds missing files and never overwrites your own. Put a folder of
+  recorded keys in `Piano_Sound` (one file per key, named like `A4vH.flac`; H is loud, L is
+  soft). The folder `Legacy Grand Piano` is the main soundfont and the default choice. Each
+  folder is its own soundfont; the picker on the Preview card (Play page) and in Practice
+  switches between them and
+  Retro, stays in sync, and remembers the choice. The app reads
+  the files on this PC, gives every key the nearest recorded key and shifts it to the right pitch,
+  then uses that sample for the key. Preview plays the H recording for every note, the same one a
+  Practice key press plays, so both tabs sound like one piano; in Practice, a chord that follows the
+  keys and a wrong or repeated key play the quieter L recording, so the piano has dynamics. A
+  Preview key rings about 0.85 s, like a Practice press, instead of stopping at the step (a fast step
+  gets a shorter ring, so 16th notes stay clear). **Test** beside the picker plays a short C E G
+  chord through the same path and names the key sample it used. The first start converts
+  the keys once and saves them, so a later start plays them at once. Preview and Practice both use
+  the chosen sound. A single MP3,
+  WAV, OGG, FLAC, M4A, AAC or OPUS recording also works: the app copies its piano tone to its own
+  notes. A **SoundFont file (`.sf2`)** or an **SFZ file (`.sfz`)** in `Piano_Sound` is its own
+  sound: click **Reload** (or pick it in **Piano sound**) and the app plays its loud and soft
+  piano samples on every key. The Preview card has the same **Folder** and **Reload** buttons.
+  Switching sound loads the new keys first, swaps the whole bank in one step and waits a moment
+  before **Test** or Play, so the switch is smooth and never mixes two sounds.
+* **Practice records (V1.6):** a finished **whole-song** Library pass with at least one key press
+  and **no skipped steps** saves its best accuracy, best streak, pass count and date in
+  `practice_records.json`; the Practice records card shows them and can clear one song's record.
+  Stopping early, skipping any step or practicing only a range writes nothing, and the end message
+  says why. A rename carries the record and a delete removes it.
+* **Beats per bar (V1.6):** the metronome counts 1-12 beats in a bar and accents beat 1, so 3/4 and
+  6/8 songs click correctly. The value is saved.
+* **F2 that recovers (V1.6):** when another program owns an F-key, the app retries it, says when it
+  works again, and still runs the key while this window has the focus. After the first minute,
+  **Retry keys** on the Hotkeys page tries again without a restart. Preview left on also comes
+  back as the real audio route, so the first run does not send keys while the switch says on. The
+  header says **Preview on** while Preview is on.
+* **Admin warning at the right time (V1.6):** if the picked game runs as administrator and the app
+  does not, the warning appears when you pick the game or press Play, even when the app is in
+  front. Windows ignores keys from a normal program in that case.
+* **Browse sheets (V1.6):** **Browse** on the Play page opens
+  [SheetMusicGo's Roblox piano library](https://www.sheetmusicgo.com/en/robloxpiano) in your browser.
+  Press **Copy** on a song there, then **Paste** to load it into the current track. The sheet
+  is read like a site copy, so dots and brackets work, even for a short song; a new sheet clears
+  the old link and Match length. The browser does the browsing; the app reads only the text you
+  copied. Paste a link to one song in the new link box and press **Open** to open that page
+  directly; the link is saved with the song.
+* **Paste timing (V1.6):** the site's **Copy** button copies the sheet only. Select and
+  copy the time and BPM line (for example `01:29 · 120 BPM`), then press **Paste timing** in the
+  Tempo card. The app fills Target BPM and Match length. A real length sets the exact BPM; a
+  `00:00` length is ignored. **Undo** puts the previous tempo and length back.
+* **Saved source and length:** a saved song keeps the song link and Match length in its header.
+  They come back when you load it; old song files load exactly as before.
 * **Categories:** pick or type a category on the Song card. Changing a song's category rewrites only
   that one line, asks first, and keeps the old file in version history.
 * **Queue and setlists:** drag to reorder, shuffle, total time; setlists save to `Setlists/*.json`.
@@ -298,7 +378,8 @@ the Library page), send the Play sheet, or paste a sheet. A 61-key piano lights 
 * **Humanize profiles** save the current humanize/strum values under a name
   (`autopiano_profiles.json`); a song's `profile:` line restores them.
 * **Song analysis:** difficulty (0-100), peak notes/second, key range and estimated key.
-* **System tray:** Show window, Play/pause, Preview, Quit (skipped when there is no tray).
+* **System tray:** Show window, Play/pause, Preview, Stop, Open songs folder, Quit (skipped when
+  there is no tray).
 * **Check for updates** (About card) opens the Releases page - the app never checks on its own and
   never updates itself. **Create desktop shortcut** (same card) works in the standalone and portable
   builds too.
@@ -312,6 +393,7 @@ Module map: `paths.py` (the one owner of every file location), `safety.py` (key 
 (the game overlay); `library.py`, `library_ui.py`,
 `history.py`, `sheet_tools.py`, `categories.py`, `editor_tools.py`; `phase3.py`, `phase3_ui.py`,
 `hotkey_ui.py`, `marks.py`, `profiles.py`, `song_stats.py`, `focus_guard.py`, `audio.py`, `tray.py`;
+`command_palette.py` (Ctrl+K), `practice_records.py` (best practice passes);
 `engine.py` (parser, plans, sender) and `storage.py` (song IO).
 
 ## Song files
@@ -332,6 +414,9 @@ humanize: 15
 strum: 10
 profile: Concert Pianist     (optional: a saved humanize profile's switches)
 marks: t@0=150;b@2=Bridge    (optional: tempo changes and bookmarks; V1 ignores this line)
+source: https://www.sheetmusicgo.com/en/robloxpiano/...   (optional: the song link)
+length: 1:29                 (optional: the saved Match length)
+note: this game needs +1 octave   (optional: your own note; V1 ignores it)
 ---MUSIC---
 <sheet>
 ```

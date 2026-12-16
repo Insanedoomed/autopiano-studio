@@ -34,7 +34,8 @@ import storage
 import themes as T
 import tokens as K
 import win_chrome
-from containers import Card, FlowLayout, Ruler, Sidebar, TabHost, ThemeGrid, crossfade, ruler_position
+from containers import (Card, FlowLayout, PageStack, Ruler, Sidebar, TabHost, ThemeGrid,
+                        crossfade, ruler_position)
 from hud import HudOverlay, resolve_skin
 from icons import ICON_NAMES, icon_pixmap
 from pages import SCALE_CHOICES, _TransportRow, scale_choice_index, scale_choice_value
@@ -1382,6 +1383,194 @@ class WindowV1CompatibilityTests(WindowTestCase):
         self.assertAlmostEqual(win._marks[0].bpm, 38.75, places=2)
         self.assertEqual(win._settings_from_ui().tempo_changes[0][1], eng.bpm_to_ms(155, 4))
 
+    def test_paste_timing_sets_bpm_and_match_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        QApplication.clipboard().setText("01:29 · 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertEqual(win._mode, "bpm")
+        self.assertAlmostEqual(win._parse_length(win.length_edit.text()) or 0.0, 89.0)
+        steps = len(eng.parse_sheet(win.editor.toPlainText()).events)
+        st = win._settings_from_ui()
+        self.assertAlmostEqual(steps * st.delay_ms / 1000.0, 89.0, delta=0.5)
+        self.assertIn("Site timing", win._diag_text)
+
+    def test_paste_timing_accepts_bpm_alone(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("Tempo 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertEqual(win._mode, "bpm")
+        self.assertAlmostEqual(win.bpm_spin.value(), 120.0)
+        self.assertEqual(win.length_edit.text(), "")
+        self.assertIn("Site BPM", win._diag_text)
+
+    def test_paste_timing_ignores_a_zero_length(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("00:00 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertEqual(win._mode, "bpm")
+        self.assertEqual(win.length_edit.text(), "")
+        self.assertAlmostEqual(win.bpm_spin.value(), 120.0)
+
+    def test_paste_timing_without_values_is_reported(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("hello")
+        self.assertFalse(win.paste_timing())
+        self.assertIn("Paste timing", win._diag_text)
+
+    def test_paste_timing_button_accepts_a_length_alone(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        QApplication.clipboard().setText("1:29")
+        win.paste_timing_btn.click()
+        self.assertEqual(win._mode, "bpm")
+        self.assertAlmostEqual(win._parse_length(win.length_edit.text()) or 0.0, 89.0)
+        self.assertIn("Site length", win._diag_text)
+
+    def test_paste_timing_with_a_length_needs_a_sheet(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("")
+        QApplication.clipboard().setText("1:29")
+        self.assertTrue(win.paste_timing())
+        self.assertIn("Add notes first", win._diag_text)
+
+    def test_paste_timing_repeats_without_growing_the_message(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        QApplication.clipboard().setText("01:29 · 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertTrue(win.paste_timing())
+        self.assertEqual(win._diag_text.count("Site timing"), 1)
+
+    def test_paste_timing_rejects_a_page_block(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("01:29 120 BPM 02:00 130 BPM")
+        self.assertFalse(win.paste_timing())
+        self.assertIn("copy only", win._diag_text.lower())
+
+    def test_undo_paste_timing_restores_the_previous_tempo_and_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        before_bpm = win.bpm_spin.value()
+        self.assertEqual(win.length_edit.text(), "")
+        QApplication.clipboard().setText("01:29 · 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertTrue(win.undo_timing_btn.isEnabled())
+        self.assertTrue(win.undo_paste_timing())
+        self.assertAlmostEqual(win.bpm_spin.value(), before_bpm)
+        self.assertEqual(win.length_edit.text(), "")
+        self.assertFalse(win.undo_timing_btn.isEnabled())
+
+    def test_saving_keeps_the_source_link_and_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.song_name.setText("Source Test")
+        win.song_link_edit.setText("sheetmusicgo.com/en/robloxpiano/source-test")
+        win.length_edit.setText("1:29")
+        win._save_new()
+        path = self.tmp / "Source Test.txt"
+        self.assertTrue(path.is_file())
+        back = storage.read_song(path)
+        source = "https://www.sheetmusicgo.com/en/robloxpiano/source-test"
+        self.assertEqual(back.extras.get(storage.SOURCE_KEY), source)
+        self.assertEqual(back.extras.get(storage.LENGTH_KEY), "1:29")
+        again = self.make()
+        again._load_song_data(back, "Source Test")
+        self.assertEqual(again.song_link_edit.text(), source)
+        self.assertEqual(again.length_edit.text(), "1:29")
+
+    def test_loading_a_song_clears_the_previous_match_length(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.length_edit.setText("1:00")
+        win._on_length_edit()
+        self.assertIsNotNone(win._match_target)
+        win._load_song_data(storage.SongData(sheet="c d", delay_ms=200, category="General"), "Other")
+        self.assertIsNone(win._match_target)
+
+    def test_an_unreadable_length_clears_the_old_match_target(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.length_edit.setText("1:00")
+        self.assertTrue(win._on_length_edit())
+        self.assertIsNotNone(win._match_target)
+        win.length_edit.setText("soon")
+        self.assertFalse(win._on_length_edit())
+        self.assertIsNone(win._match_target)
+
+    def test_switching_tracks_drops_the_previous_match_target(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.length_edit.setText("1:00")
+        win._on_length_edit()
+        self.assertIsNotNone(win._match_target)
+        win.tabs.setCurrentIndex(1)
+        self.assertIsNone(win._match_target)
+        win.tabs.setCurrentIndex(0)
+        self.assertIsNone(win._match_target)
+
+    def test_a_changed_song_link_marks_the_tab_dirty(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.song_name.setText("Link Dirty")
+        win._save_new()
+        self.assertFalse(win._tab_is_dirty(0))
+        win.song_link_edit.setText("sheetmusicgo.com/en/robloxpiano/link-dirty")
+        self.assertTrue(win._tab_is_dirty(0))
+
+    def test_a_changed_match_length_marks_the_tab_dirty(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.song_name.setText("Length Dirty")
+        win._save_new()
+        self.assertFalse(win._tab_is_dirty(0))
+        win.length_edit.setText("1:29")
+        self.assertTrue(win._tab_is_dirty(0))
+
+    def test_loading_ignores_an_unsafe_link_and_bad_length(self) -> None:
+        win = self.make()
+        song = storage.SongData(sheet="c d", delay_ms=200,
+                                extras={storage.SOURCE_KEY: "javascript:alert(1)",
+                                        storage.LENGTH_KEY: "soon"})
+        win._apply_song_settings(song)
+        self.assertEqual(win.song_link_edit.text(), "")
+        self.assertEqual(win.length_edit.text(), "")
+
+    def test_a_whole_sheet_paste_clears_the_old_link_length_and_undo(self) -> None:
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.song_link_edit.setText("https://www.sheetmusicgo.com/en/robloxpiano/old")
+        win.length_edit.setText("1:00")
+        QApplication.clipboard().setText("1:00 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertTrue(win.undo_timing_btn.isEnabled())
+        win.editor.setPlainText("3 0 W r [ Wx ] 0 W")
+        win._on_paste(True)
+        self.assertEqual(win.song_link_edit.text(), "")
+        self.assertEqual(win.length_edit.text(), "")
+        self.assertFalse(win.undo_timing_btn.isEnabled())
+        self.assertIsNone(win._match_target)
+        saved = win._song_from_ui("General")
+        self.assertNotIn(storage.SOURCE_KEY, saved.extras)
+        self.assertNotIn(storage.LENGTH_KEY, saved.extras)
+
+    def test_midi_import_clears_the_old_link_length_and_undo(self) -> None:
+        from types import SimpleNamespace
+        win = self.make()
+        win.editor.setPlainText("a b c d e f g h")
+        win.song_link_edit.setText("https://www.sheetmusicgo.com/en/robloxpiano/old")
+        win.length_edit.setText("1:29")
+        QApplication.clipboard().setText("1:29 120 BPM")
+        self.assertTrue(win.paste_timing())
+        self.assertTrue(win.undo_timing_btn.isEnabled())
+        result = SimpleNamespace(sheet="c d e", beat_div=8, bpm=120.0, delay_ms=100,
+                                 marks=(), title="MIDI", warnings=[], notes=3, steps=3)
+        win._apply_import_result(result)
+        self.assertEqual(win.song_link_edit.text(), "")
+        self.assertEqual(win.length_edit.text(), "")
+        self.assertFalse(win.undo_timing_btn.isEnabled())
+        self.assertIsNone(win._match_target)
+
     def test_match_length_fits_the_bpm_to_the_printed_time(self) -> None:
         win = self.make()
         sheet = "a b c d e f g h"
@@ -1710,6 +1899,30 @@ class WindowShellTests(WindowTestCase):
             self.assertTrue(win.page_hint.text())
             self.assertFalse(win.grab().isNull())
 
+    def test_switching_to_the_library_does_not_rebuild_the_table(self) -> None:
+        from unittest import mock
+        win = self.make()
+        win.show_initial()
+        self.pump()
+        with mock.patch.object(win.library_panel, "rebuild") as rebuilt:
+            win.show_page(2)
+            self.pump()
+        rebuilt.assert_not_called()
+        self.assertEqual(win.stack.currentIndex(), 2)
+
+    def test_a_second_page_switch_replaces_the_first_snapshot(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.motion_check.setChecked(True)
+        self.pump()
+        win.stack.setCurrentIndex(1)
+        first = win.stack._fx_overlay
+        self.assertIsNotNone(first)
+        win.stack.setCurrentIndex(2)
+        self.assertEqual(win.stack.currentIndex(), 2)
+        self.assertIsNot(win.stack._fx_overlay, first)
+        self.assertFalse(first.isVisible())
+
     def test_play_main_column_has_no_sideways_scroll(self) -> None:
         if not QFontDatabase.families():
             self.skipTest("the offscreen platform has no fonts; text widths are not real")
@@ -1904,7 +2117,8 @@ class WindowShellTests(WindowTestCase):
         song = next(card for card in area.widget().findChildren(Card) if card.key == "song")
         tempo = next(card for card in area.widget().findChildren(Card) if card.key == "tempo")
         groups = ((win.save_btn, win.save_copy_btn), (win.export_btn, win.copy_btn),
-                  (win.new_btn, win.open_btn, win.import_btn))
+                  (win.new_btn, win.open_btn, win.import_btn),
+                  (win.browse_btn, win.paste_btn))
         try:
             for scale in (0.75, 1.0, 1.25):
                 manager.configure(scale=scale)
@@ -1934,6 +2148,9 @@ class WindowShellTests(WindowTestCase):
                                     win.length_edit):
                         right = control.mapTo(tempo, control.rect().topRight()).x()
                         self.assertLessEqual(right, tempo.width(), (scale, width, control))
+                    for control in (win.song_link_edit, win.open_link_btn):
+                        right = control.mapTo(song, control.rect().topRight()).x()
+                        self.assertLessEqual(right, song.width(), (scale, width, control))
         finally:
             manager.configure(scale=1.0)
 
@@ -2317,12 +2534,14 @@ class WindowShellTests(WindowTestCase):
         win.show_initial()
         win.motion_check.setChecked(True)             # animations on, so a fade starts
         self.pump()
-        win.stack.setCurrentIndex(1)                  # a page fade is now running
-        page = win.stack.currentWidget()
-        self.assertIsNotNone(page.graphicsEffect())
+        win.stack.setCurrentIndex(1)                  # a page crossfade is now running
+        overlay = win.stack._fx_overlay
+        self.assertIsNotNone(overlay)
+        self.assertIsNone(win.stack.currentWidget().graphicsEffect())
         win.motion_check.setChecked(False)
-        self.assertIsNone(page.graphicsEffect())
+        self.assertIsNone(win.stack._fx_overlay)
         self.assertIsNone(win.stack._fx_anim)
+        self.assertFalse(overlay.isVisible())
         win.motion_check.setChecked(True)
         win._on_theme_clicked("Aurora")               # a theme crossfade is now running
         overlay = getattr(win.centralWidget(), "_fade_overlay", None)
@@ -2339,6 +2558,20 @@ class WindowShellTests(WindowTestCase):
         self.assertIsNone(win.stack.currentWidget().graphicsEffect())
         self.assertIsNone(getattr(win.centralWidget(), "_fade_overlay", None))
         self.assertFalse(overlay.isVisible())
+
+    def test_a_page_switch_crossfades_a_snapshot_and_keeps_the_new_page_live(self) -> None:
+        win = self.make()
+        win.show_initial()
+        win.motion_check.setChecked(True)
+        self.pump()
+        win.stack.setCurrentIndex(1)
+        self.assertIsNone(win.stack.currentWidget().graphicsEffect())
+        overlay = win.stack._fx_overlay
+        self.assertIsNotNone(overlay)
+        self.assertTrue(overlay.isVisible())
+        QTest.qWait(260)                  # longer than the 180 ms fade
+        self.assertIsNone(win.stack._fx_overlay)
+        self.assertIsNone(win.stack._fx_anim)
 
     def test_theme_click_applies_to_app_and_hud(self) -> None:
         win = self.make()
@@ -2414,6 +2647,56 @@ class WindowShellTests(WindowTestCase):
         self.assertEqual(win.theme.name, "Cobalt")          # the V1.4 look is the new stock skin
         self.assertEqual(win._layout_mode, "full")
         self.assertTrue(win.isVisible())
+
+
+class PageStackFastSwitchTests(unittest.TestCase):
+    """A second switch during a fade starts from the mixed picture on screen."""
+
+    def setUp(self) -> None:
+        manager.configure(T.THEMES[0], scale=1.0, density=1.0, radius=6, animations=True)
+        self.addCleanup(manager.configure, T.THEMES[0], scale=1.0, density=1.0, radius=6,
+                        animations=False)
+
+    def test_a_second_switch_keeps_the_mixed_picture(self) -> None:
+        stack = PageStack()
+        self.addCleanup(stack.deleteLater)
+        stack.resize(320, 200)
+        for color in ("#ff0000", "#00ff00", "#0000ff", "#ffff00"):
+            page = QWidget()
+            page.setAutoFillBackground(True)
+            palette = page.palette()
+            palette.setColor(QPalette.ColorRole.Window, QColor(color))
+            page.setPalette(palette)
+            stack.addWidget(page)
+        stack.show()
+        QTest.qWait(30)
+        stack.setCurrentIndex(1)
+        stack._fx_anim.setCurrentTime(80)       # still in the 180 ms fade
+        stack.setCurrentIndex(2)
+        overlay = stack._fx_overlay
+        self.assertIsNotNone(overlay)
+        image = overlay.pixmap().toImage()
+        self.assertFalse(image.isNull())
+        color = image.pixelColor(image.width() // 2, image.height() // 2)
+        self.assertGreater(color.red(), 20)     # the old page is still visible
+        self.assertGreater(color.green(), 20)   # with the page behind it
+        # A third quick switch keeps every page that is still on screen.
+        stack._fx_anim.setCurrentTime(80)
+        stack.setCurrentIndex(3)
+        third = stack._fx_overlay
+        self.assertIsNotNone(third)
+        self.assertIsNot(third, overlay)
+        image = third.pixmap().toImage()
+        color = image.pixelColor(image.width() // 2, image.height() // 2)
+        self.assertGreater(color.red(), 20)
+        self.assertGreater(color.green(), 20)
+        self.assertGreater(color.blue(), 20)
+        # And switching back to a page already under the fade still works.
+        stack._fx_anim.setCurrentTime(60)
+        stack.setCurrentIndex(0)
+        self.assertEqual(stack.currentIndex(), 0)
+        self.assertIsNotNone(stack._fx_overlay)
+        self.assertIsNot(stack._fx_overlay, third)
 
 
 class WindowThemeEditorTests(WindowTestCase):

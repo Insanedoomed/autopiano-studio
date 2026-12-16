@@ -1,4 +1,4 @@
-"""The one place the app's version, name and release URL live.
+"""The one place the app's version, name and public URLs live.
 
 ``--version``, the window title, the About box, the .exe version resource (see
 ``win_version_info``) and the GitHub tag all read from here. Bump ``__version__``
@@ -12,14 +12,15 @@ public version; it is shown only in the About box.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 #: What people read. Every window, the About box, ``--version``, the crash log
 #: and the .exe's Properties all show this string.
-__version__ = "V1.5"
+__version__ = "V1.6"
 
 #: Distinguishes same-version rebuilds in the About box. Bump for a new build of
 #: the same release (the public version stays ``__version__``).
-BUILD = "2026-12-10.10"
+BUILD = "2026-12-15.07"
 
 #: Owner / publisher of the app (shown in the About box and in the .exe's
 #: Properties > Details as the company name).
@@ -37,6 +38,35 @@ REPO_URL = f"https://github.com/{REPO_SLUG}"
 RELEASES_URL = f"{REPO_URL}/releases"
 ISSUES_URL = f"{REPO_URL}/issues"
 UPDATE_CHECK_URL = RELEASES_URL
+
+#: The Roblox piano sheet library the Play page's Browse button opens.
+SHEET_SITE_URL = "https://www.sheetmusicgo.com/en/robloxpiano"
+
+
+def sheet_url(text: str) -> str | None:
+    """A safe https SheetMusicGo URL from pasted text, or None for another site."""
+    text = (text or "").strip().strip("\"'")
+    if (not text or any(ch.isspace() for ch in text)
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text)):
+        return None
+    if text.startswith("//"):
+        text = "https:" + text
+    elif "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https"):
+        return None
+    if host not in ("sheetmusicgo.com", "www.sheetmusicgo.com"):
+        return None
+    if parts.username or parts.password or port is not None:
+        return None
+    return urlunsplit(("https", "www.sheetmusicgo.com", parts.path or "/",
+                       parts.query, parts.fragment))
 
 
 def version_tuple() -> tuple[int, int, int]:

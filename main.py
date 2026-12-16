@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 import app_install
 import paths
+import piano_sound
 import prefs as prefs_mod
 import safety
 import shortcut
@@ -57,6 +58,7 @@ _WM_QUIT = 0x0012
 _WM_USER = 0x0400
 _WM_APP_TOGGLE = 0x8000 + 1
 _WM_APP_REBIND = 0x8000 + 2
+_WM_APP_RETRY = 0x8000 + 3
 _PM_NOREMOVE = 0x0000
 
 
@@ -66,6 +68,7 @@ class HotkeyManager(QObject):
     pressed = Signal(str)             # "play" | "stop" | "pause" | "preview" | ... | "hud_edit"
     suspended_changed = Signal(bool)  # F8 toggled
     failed = Signal(str)              # hotkeys another program already owns
+    recovered = Signal(str)           # a failed key could be registered after a retry
 
     #: False on a platform without RegisterHotKey (the UI then never watches it).
     supported = sys.platform == "win32"
@@ -82,6 +85,8 @@ class HotkeyManager(QObject):
         self._suspended = False
         self._pending: dict[str, tuple[int, int]] | None = None
         self._generation = 0
+        self._failed: set[str] = set()    # actions whose key another program owns
+        self._pending_recovered: list[str] = []   # fixed by a retry, waiting for the rest
 
     def _set_bindings(self, bindings: dict) -> None:
         for name, value in bindings.items():
@@ -127,6 +132,18 @@ class HotkeyManager(QObject):
         if self._tid:
             self._user32.PostThreadMessageW(self._tid, _WM_APP_TOGGLE, 0, 0)
 
+    def retry_failed(self) -> bool:
+        """Try the keys another program owned again (True when a retry was queued).
+
+        Called by the window every few seconds after ``failed``; a game that was
+        using F2 at launch no longer keeps Preview dead for the whole session.
+        A suspended manager does not retry: F8 must keep every other key off.
+        """
+        if not self._tid or not self._failed or self._suspended or not hasattr(self, "_user32"):
+            return False
+        self._user32.PostThreadMessageW(self._tid, _WM_APP_RETRY, 0, 0)
+        return True
+
     def shutdown(self) -> None:
         """Stop the thread and unregister everything."""
         if self._tid:
@@ -165,7 +182,10 @@ class HotkeyManager(QObject):
         for hk_id, name in self._ids.items():
             if only_suspend_key and name != "suspend":
                 continue
-            if not self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name]):
+            if self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name]):
+                self._failed.discard(name)
+            else:
+                self._failed.add(name)
                 failed.append(binding_name(self._mods.get(name, 0), self._vk[name]) or "?")
         return failed
 
@@ -185,6 +205,8 @@ class HotkeyManager(QObject):
             msg = wintypes.MSG()
             self._user32.PeekMessageW(ctypes.byref(msg), None, _WM_USER, _WM_USER, _PM_NOREMOVE)
             self._tid = ctypes.WinDLL("kernel32").GetCurrentThreadId()
+            self._failed.clear()
+            self._pending_recovered.clear()
             self._apply_pending()
             failed = self._register(only_suspend_key=False)
             self._ready.set()
@@ -203,6 +225,8 @@ class HotkeyManager(QObject):
                     self._flip()
                 elif msg.message == _WM_APP_REBIND:
                     self._reload()
+                elif msg.message == _WM_APP_RETRY:
+                    self._retry_failed()
             self._unregister(keep_suspend=False)
         except Exception as exc:                     # pragma: no cover - Windows only
             self._ready.set()
@@ -212,10 +236,31 @@ class HotkeyManager(QObject):
     def _reload(self) -> None:
         """Re-register the hotkeys with the new keys (only from the hotkey thread)."""
         self._unregister(keep_suspend=False)
+        self._failed.clear()
+        self._pending_recovered.clear()
         self._apply_pending()
         failed = self._register(only_suspend_key=self._suspended)
         if failed:
             self.failed.emit(", ".join(failed))
+
+    def _retry_failed(self) -> None:
+        """Re-register only the keys that failed (never touches the working ones)."""
+        if not self._failed or self._suspended:
+            return
+        fixed: list[str] = []
+        for hk_id, name in self._ids.items():
+            if name not in self._failed:
+                continue
+            if self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name]):
+                self._failed.discard(name)
+                fixed.append(binding_name(self._mods.get(name, 0), self._vk[name]) or name)
+        if fixed:
+            self._pending_recovered.extend(fixed)
+        # One message and one stopped timer only after every key is back, so a
+        # fixed F2 never hides an F9 that is still owned by another program.
+        if not self._failed and self._pending_recovered:
+            self.recovered.emit(", ".join(self._pending_recovered))
+            self._pending_recovered.clear()
 
     def _flip(self) -> None:
         self._suspended = not self._suspended
@@ -226,9 +271,17 @@ class HotkeyManager(QObject):
         self.suspended_changed.emit(self._suspended)
 
     def _register_all_but_suspend(self) -> None:
+        failed: list[str] = []
         for hk_id, name in self._ids.items():
-            if name != "suspend":
-                self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name])
+            if name == "suspend":
+                continue
+            if self._user32.RegisterHotKey(None, hk_id, self._modifiers(name), self._vk[name]):
+                self._failed.discard(name)
+            else:
+                self._failed.add(name)
+                failed.append(binding_name(self._mods.get(name, 0), self._vk[name]) or "?")
+        if failed:
+            self.failed.emit(", ".join(failed))
 
 
 def _binding_pair(value) -> tuple[int, int]:
@@ -258,7 +311,20 @@ def build_app(backend: InputBackend, hotkeys: HotkeyManager | None = None,
     folder = Path(folder) if folder else storage.app_dir()
     settings = prefs_mod.open_settings(folder / paths.SETTINGS_NAME)
     audio = AudioOutput()
-    audio.mixer.warm_async()          # render the piano bank during startup, not on the first note
+    # Make the drop folder, then use the saved sound (a key folder or the built-in
+    # piano) at startup, not on the first note. A saved key bank needs no decoding.
+    piano_sound.ensure_main_set(settings)
+    choice = settings.value("sound/set")
+    if not isinstance(choice, str):
+        choice = None
+    piano_sound.start(audio.mixer, choice=choice)
+
+    def reload_sound() -> None:
+        """Load the recorded keys again at the sink's new rate (never upsample them)."""
+        saved = settings.value("sound/set")
+        piano_sound.start(audio.mixer, choice=saved if isinstance(saved, str) else None)
+
+    audio.on_rate_change = reload_sound
     switch = SwitchBackend(backend, SynthBackend(audio.mixer))
     engine = Engine(switch, EngineSignals())
     hud = HudOverlay()
@@ -268,6 +334,7 @@ def build_app(backend: InputBackend, hotkeys: HotkeyManager | None = None,
         hotkeys.pressed.connect(window.on_hotkey)
         hotkeys.suspended_changed.connect(window.on_hotkeys_suspended)
         hotkeys.failed.connect(window.on_hotkey_failed)
+        hotkeys.recovered.connect(window.on_hotkey_recovered)
     return engine, hud, window
 
 

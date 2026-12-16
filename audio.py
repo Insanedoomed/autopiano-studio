@@ -18,21 +18,37 @@ import threading
 import time
 from array import array
 
+try:                                             # C-speed rate conversion for recorded keys
+    import audioop
+    _HAVE_AUDIOOP = True
+except Exception:                                # pragma: no cover - Python 3.13 and later
+    audioop = None                               # type: ignore[assignment]
+    _HAVE_AUDIOOP = False
+
 from engine import CHROMATIC, KEYMAP, InputBackend
 
 RATE = 22050
+SOFT_VELOCITY = 0.84                    # below this a key uses its soft (L) recording
 LOWEST_HZ = 65.4064                       # C2: key "1", the lowest of the 61 keys
 MAX_VOICES = 32
-MAX_PULL_FRAMES = 128                    # QAudioSink may ask for 8192; never render that far ahead
+MAX_PULL_FRAMES = 256                    # QAudioSink may ask for 8192; never render that far ahead
 MAX_PARTIALS = 20                         # total sine components per note (strings included)
 NOTE_PEAK = 14000                         # headroom: a chord is caught by the soft limiter
 DEFAULT_HOLD_S = 1.2                      # direct Mixer use outside Preview still rings naturally
 NOTE_SUSTAIN_S = 2.4                     # every key has this much sample; the step deadline gates it
 RELEASE_S = 0.09                          # default damper fade; Preview shortens it to fit the step
+SAMPLE_RING_S = 0.85                     # a recorded key rings this long, like a Practice key press
 MIN_BPM, MAX_BPM = 10.0, 600.0
 _INDEX = {ch: i for i, ch in enumerate(CHROMATIC)}
 _LIMIT = 30000.0                          # above this the mixer compresses, never clips
 _KNEE = 2767.0                            # 30000 + 2767 = 32767
+DEVICE_RATES = (48000, 44100, RATE)       # full-band first; the synth and the samples follow
+TEST_KEYS = (24, 28, 31, 53, 21, 41)      # the Test chords (Preview C E G, Practice c e g)
+
+
+def _key_indexes(text: str) -> list[int]:
+    """Distinct piano key indexes in ``text``, in first-seen order."""
+    return list(dict.fromkeys(_INDEX[ch] for ch in (text or "") if ch in _INDEX))
 
 
 def release_gain(i: int, start: int, length: int) -> float:
@@ -53,9 +69,64 @@ def note_hz(index: int) -> float:
     return LOWEST_HZ * 2 ** (index / 12)
 
 
+def resample_pcm(buf: array, old_rate: int, new_rate: int) -> array:
+    """The same sound at another sample rate (device opened at 44.1 or 48 kHz)."""
+    if not buf or old_rate == new_rate:
+        return array("h", buf)
+    if _HAVE_AUDIOOP:
+        try:
+            pcm, _state = audioop.ratecv(buf.tobytes(), 2, 1, old_rate, new_rate, None)
+            out = array("h")
+            out.frombytes(pcm)
+            return out
+        except Exception:                     # pragma: no cover - audioop refused
+            pass
+    step = old_rate / new_rate
+    count = max(1, int(len(buf) / step))
+    out = array("h")
+    last = len(buf) - 1
+    for i in range(count):
+        position = i * step
+        j = int(position)
+        frac = position - j
+        a = buf[j]
+        b = buf[j + 1] if j < last else a
+        out.append(int(a + (b - a) * frac))
+    return out
+
+
 def _inharmonicity(index: int) -> float:
     """Piano strings are stiff, so partials sit a little sharp (more in the treble)."""
     return 0.00012 + 0.0016 * (index / 60.0) ** 1.5
+
+
+def _partial_amplitude(m: int, partials: "tuple[float, ...] | list[float] | None" = None) -> float:
+    """Relative strength of partial ``m``: the studio default, or a learnt balance."""
+    if partials is not None and 0 < m <= len(partials):
+        return partials[m - 1]
+    return m ** -1.30 * (1.0 + 0.15 * math.exp(-((m - 2.2) / 1.8) ** 2))
+
+
+def default_partials() -> tuple[float, ...]:
+    """The synth's own partial balance, normalised so the strongest is 1.0."""
+    amps = [_partial_amplitude(m) for m in range(1, MAX_PARTIALS + 1)]
+    top = max(amps) or 1.0
+    return tuple(value / top for value in amps)
+
+
+def blend_partials(partials: "tuple[float, ...] | list[float] | None",
+                   mix: float = 0.8) -> tuple[float, ...] | None:
+    """Mix a learnt balance with the studio's own, so the piano never loses its body."""
+    if not partials:
+        return None
+    base = default_partials()
+    blended = []
+    for index, default in enumerate(base):
+        value = float(partials[index]) if index < len(partials) else default
+        value = min(1.0, max(0.0, value))
+        blended.append(mix * value + (1.0 - mix) * default)
+    top = max(blended) or 1.0
+    return tuple(value / top for value in blended)
 
 
 def _hammer(rate: int, index: int) -> list[float]:
@@ -72,7 +143,11 @@ def _hammer(rate: int, index: int) -> list[float]:
     return out
 
 
-def render_note(index: int, rate: int = RATE, seconds: float = NOTE_SUSTAIN_S) -> array:
+_RENDER_STATE = threading.local()         # warmup thread sets its slice pause here
+
+
+def render_note(index: int, rate: int = RATE, seconds: float = NOTE_SUSTAIN_S,
+                partials: "tuple[float, ...] | list[float] | None" = None) -> array:
     """One piano-like note: detuned strings, inharmonic partials, hammer and decay.
 
     A real piano note is not a stack of equal sines: the three strings of a low
@@ -83,6 +158,7 @@ def render_note(index: int, rate: int = RATE, seconds: float = NOTE_SUSTAIN_S) -
 
     ``seconds`` is normally the shared cache length; a slow step asks for a
     longer render so its gate is never silently cut off by the sample length.
+    ``partials`` replaces the studio's harmonic balance (see ``piano_sound``).
     """
     freq = note_hz(index)
     n = max(1, int(rate * max(0.2, seconds)))
@@ -94,30 +170,57 @@ def render_note(index: int, rate: int = RATE, seconds: float = NOTE_SUSTAIN_S) -
     # notes keep their brightness instead of becoming a pure sine.
     strings = 2 if 24 <= index <= 36 else 1
     detunes = (-0.00052, 0.00052) if strings == 2 else (0.0,)
-    partials: list[tuple[float, float, float, float]] = []
+    components: list[tuple[float, float, float, float]] = []
     for m in range(1, MAX_PARTIALS // strings + 1):
         f = freq * m * math.sqrt(1.0 + stiffness * m * m)
         if f > rate / 2 - 100:
             break
-        amp = m ** -1.30
-        amp *= 1.0 + 0.15 * math.exp(-((m - 2.2) / 1.8) ** 2)   # a little presence
+        amp = _partial_amplitude(m, partials)
         # Higher partials are damped faster; bass notes ring longer than treble.
         decay = (1.15 + 1.25 * (index / 60.0)) * (1.0 + 0.38 * (m - 1) ** 0.9)
         for d in detunes:
-            partials.append((f * (1.0 + d), amp / len(detunes), decay, rng.uniform(0, 2 * math.pi)))
+            components.append((f * (1.0 + d), amp / len(detunes), decay, rng.uniform(0, 2 * math.pi)))
     hammer = _hammer(rate, index)
     out = [0.0] * n
     two_pi = 2 * math.pi
     fade_from = max(0, n - int(rate * 0.035))
     fade_span = max(1, n - 1 - fade_from)
+    pause = getattr(_RENDER_STATE, "pause", 0.0)
+    slice_mask = getattr(_RENDER_STATE, "slice_mask", 2047)
+    # Each partial is a rotating decay: z(i) = a * exp(-d*i/rate) * exp(i*(w*i + phase)).
+    # Its imaginary part is the sine wave.  Advancing z with one complex multiply
+    # replaces a sin and an exp for every partial, and the exact value is reset
+    # once per block so rounding can never build up over a long note.
+    angles = [two_pi * f / rate for f, _a, _d, _p in components]
+    decays = [d / rate for _f, _a, d, _p in components]
+    amps = [a for _f, a, _d, _p in components]
+    phases = [phase for _f, _a, _d, phase in components]
+    turns = [complex(math.cos(w), math.sin(w)) * math.exp(-d)
+             for w, d in zip(angles, decays)]
+    count = len(components)
+    prompt_step = math.exp(-24.0 / rate)
+    reset = 0
+    zs: list[complex] = []
+    prompt = 1.0
     for i in range(n):
-        t = i / rate
-        # A bright prompt sound right after the hammer, then the mellow sustain.
-        prompt = 0.66 + 0.34 * math.exp(-t * 24.0)
+        if i >= reset:
+            reset = i + 1024
+            t = i / rate
+            zs = [amps[j] * math.exp(-decays[j] * i) *
+                  complex(math.cos(angles[j] * i + phases[j]),
+                          math.sin(angles[j] * i + phases[j]))
+                  for j in range(count)]
+            prompt = 0.66 + 0.34 * math.exp(-t * 24.0)
+        if pause > 0 and (i & slice_mask) == slice_mask:
+            # Let the window and audio thread take their turn between slices.
+            time.sleep(pause)
         v = 0.0
-        for f, a, d, phase in partials:
-            v += a * math.exp(-d * t) * math.sin(two_pi * f * t + phase)
+        for j in range(count):
+            z = zs[j]
+            v += z.imag
+            zs[j] = z * turns[j]
         v *= prompt
+        prompt = 0.66 + (prompt - 0.66) * prompt_step
         if i < len(hammer):
             v += hammer[i] * 0.10
         if i < attack:
@@ -160,13 +263,17 @@ def render_metronome_loop(bpm: float, beats: int, rate: int = RATE) -> array:
 
 
 def _soft_clip(sample: float) -> int:
-    """A smooth ceiling: loud chords compress a little instead of clipping into distortion."""
+    """A smooth ceiling: loud chords compress instead of clipping into distortion.
+
+    The curve approaches full scale but never reaches it, so even a very dense
+    chord gets a rounded top, not the flat top that buzzes.
+    """
     if sample > _LIMIT:
-        x = min(1.0, (sample - _LIMIT) / _KNEE)
-        sample = _LIMIT + _KNEE * (1.0 - (1.0 - x) * (1.0 - x))
+        over = sample - _LIMIT
+        sample = _LIMIT + _KNEE * over / (over + _KNEE)
     elif sample < -_LIMIT:
-        x = min(1.0, (-sample - _LIMIT) / _KNEE)
-        sample = -(_LIMIT + _KNEE * (1.0 - (1.0 - x) * (1.0 - x)))
+        over = -sample - _LIMIT
+        sample = -(_LIMIT + _KNEE * over / (over + _KNEE))
     return int(sample)
 
 
@@ -252,6 +359,15 @@ class Mixer:
         self._bank_lock = threading.Lock()
         self._generation = 0                  # changes when the device sample rate changes
         self._warming = False
+        self._warm_wanted = 0                 # a new tone while a warmup runs
+        self._warm_pending: list[int] = []    # keys queued for the gentle key warmer
+        self._warm_running = False
+        self._warm_pause = 0.0002
+        self._timbre: tuple[float, ...] | None = None   # learnt partial balance
+        self._timbre_gen = 0                  # changes when the tone changes
+        self._samples: dict[int, array] = {}  # recorded loud (H) key samples, by key index
+        self._soft: dict[int, array] = {}     # recorded soft (L) key samples
+        self._sample_name = ""                # the sound set the bank belongs to ("" = unknown)
         self._metro_on = False
         self._metro_bpm = 120.0
         self._metro_beats = 4
@@ -263,6 +379,7 @@ class Mixer:
         with self._lock:
             if rate == self.rate:
                 return
+            old_rate = self.rate
             self.rate = rate
             self._generation += 1
             self._voices.clear()
@@ -270,6 +387,13 @@ class Mixer:
             self._reverb_tail = 0
             with self._bank_lock:
                 self._bank.clear()
+                if self._samples:
+                    # Recorded keys keep their pitch when the device runs at 44.1 or 48 kHz.
+                    self._samples = {index: resample_pcm(buf, old_rate, rate)
+                                     for index, buf in self._samples.items()}
+                if self._soft:
+                    self._soft = {index: resample_pcm(buf, old_rate, rate)
+                                  for index, buf in self._soft.items()}
             self._clicks = {False: render_click(False, rate), True: render_click(True, rate)}
             if self._metro_loop is not None:
                 self._metro_loop = render_metronome_loop(self._metro_bpm, self._metro_beats, rate)
@@ -277,60 +401,265 @@ class Mixer:
 
     # ---- notes and clicks ----------------------------------------------------------
 
-    def _note(self, index: int, min_seconds: float = 0.0) -> array:
+    def _note(self, index: int, min_seconds: float = 0.0, velocity: float = 1.0) -> array:
+        with self._bank_lock:
+            sample = None
+            if velocity < SOFT_VELOCITY:
+                sample = self._soft.get(index)
+            if sample is None:
+                sample = self._samples.get(index)
+            if sample is None:
+                sample = self._soft.get(index)
+        if sample is not None:
+            return sample
         with self._bank_lock:
             buf = self._bank.get(index)
             generation = self._generation
+            timbre_gen = self._timbre_gen
             rate = self.rate
+            partials = self._timbre
         if buf is not None and len(buf) >= int(min_seconds * rate):
             return buf
         target = max(NOTE_SUSTAIN_S, min_seconds + 0.05)
-        buf = render_note(index, rate, target)
+        buf = render_note(index, rate, target, partials)
         with self._bank_lock:
-            retry = self._generation != generation    # the device changed while we rendered
+            # The device or the tone changed while we rendered: throw this one away.
+            retry = self._generation != generation or self._timbre_gen != timbre_gen
             if not retry:
                 self._bank[index] = buf
-        return self._note(index, min_seconds) if retry else buf
+        return self._note(index, min_seconds, velocity) if retry else buf
+
+    # ---- recorded key samples ---------------------------------------------------
+
+    def set_sample(self, index: int, buf: array, layer: int = 1) -> None:
+        """Use a recorded sample for one key (layer 1 is loud H, 0 is soft L)."""
+        if not 0 <= index < len(CHROMATIC) or not buf:
+            return
+        with self._bank_lock:
+            if layer:
+                self._samples[index] = buf
+            else:
+                self._soft[index] = buf
+
+    def clear_samples(self) -> None:
+        """Forget every recorded sample; the synth notes play again."""
+        with self._bank_lock:
+            self._samples.clear()
+            self._soft.clear()
+            self._sample_name = ""
+
+    def replace_samples(self, loud: dict[int, array], soft: dict[int, array] | None = None,
+                        fade_ms: float = 30.0, name: str = "") -> None:
+        """Swap the whole recorded bank at once, and fade notes still sounding.
+
+        A switch must never let one key play the old sound and the next key the
+        new one.  The fade and the swap happen under the voice lock, so a voice
+        that starts after the swap always plays the new bank.  ``name`` records
+        which sound the bank belongs to (the Preview check reads it back).
+        """
+        clean_loud = {int(index): buf for index, buf in (loud or {}).items()
+                      if buf and 0 <= int(index) < len(CHROMATIC)}
+        clean_soft = {int(index): buf for index, buf in (soft or {}).items()
+                      if buf and 0 <= int(index) < len(CHROMATIC)}
+        fade = max(1, int(self.rate * fade_ms / 1000.0)) if fade_ms > 0 else 0
+        with self._lock:
+            if fade:
+                for voice in self._voices:
+                    voice.release_start = voice.pos
+                    voice.release_len = fade
+                self._reverb.reset()
+                self._reverb_tail = 0
+            with self._bank_lock:
+                self._samples = clean_loud
+                self._soft = clean_soft
+                self._sample_name = str(name or "")
+
+    def sample_set_name(self) -> str:
+        """The name of the set the current recorded bank came from, or ""."""
+        with self._bank_lock:
+            return self._sample_name
+
+    def sample_count(self) -> int:
+        """How many keys currently have a recorded sample."""
+        with self._bank_lock:
+            return len(self._samples)
+
+    def _has_sample(self, index: int) -> bool:
+        """True when key ``index`` has a recorded loud or soft key."""
+        with self._bank_lock:
+            return index in self._samples or index in self._soft
+
+    def sample_layer(self, index: int) -> str:
+        """``"loud"`` (H) or ``"soft"`` (L) for a recorded key, else ``""``."""
+        with self._bank_lock:
+            if index in self._samples:
+                return "loud"
+            return "soft" if index in self._soft else ""
+
+    def sample_bank(self) -> dict[int, array]:
+        """Copy of the loud recorded keys, for saving them to disk."""
+        with self._bank_lock:
+            return {index: array("h", buf) for index, buf in self._samples.items()}
+
+    def sample_banks(self) -> tuple[dict[int, array], dict[int, array]]:
+        """Copies of the loud and soft recorded keys, for saving them to disk."""
+        with self._bank_lock:
+            return ({index: array("h", buf) for index, buf in self._samples.items()},
+                    {index: array("h", buf) for index, buf in self._soft.items()})
+
+    def set_partials(self, partials: "tuple[float, ...] | list[float] | None",
+                     warm: bool = True) -> None:
+        """Use a learnt partial balance (``None`` restores the studio piano).
+
+        Every cached note is dropped, so a new tone takes effect without a
+        restart.  Notes already sounding keep their buffer and ring out
+        normally.  Setting the tone that is already active changes nothing, so
+        the warm bank and any running background work are kept.  With ``warm``
+        a changed tone renders the bank again in the background; startup turns
+        that off and calls :meth:`warm_async` once itself.
+        """
+        new_timbre = blend_partials(partials)
+        with self._bank_lock:
+            if new_timbre == self._timbre:
+                return
+            self._timbre = new_timbre
+            self._timbre_gen += 1
+            self._bank.clear()
+        if warm:
+            self.warm_async()
+
+    def timbre(self) -> tuple[float, ...] | None:
+        """The active learnt balance, or ``None`` for the studio tone."""
+        return self._timbre
+
+    def _warm_order(self) -> list[int]:
+        """Every key, with the six Test chord keys first so Test answers at once."""
+        first = [i for i in TEST_KEYS if 0 <= i < len(CHROMATIC)]
+        return first + [i for i in range(len(CHROMATIC)) if i not in first]
 
     def warm(self, indexes: "list[int] | None" = None) -> None:
         """Render notes ahead of time (all 61 by default) so playing them never has to wait."""
-        for i in (range(len(CHROMATIC)) if indexes is None else indexes):
+        for i in (self._warm_order() if indexes is None else indexes):
             self._note(i)
 
     def warm_keys(self, text: str) -> None:
         """Render just the keys a sheet uses (the demo starts without a first-note pause)."""
-        self.warm(sorted({_INDEX[ch] for ch in text if ch in _INDEX}))
+        self.warm(sorted(_key_indexes(text)))
+
+    def _ready_locked(self, index: int) -> bool:
+        """True when key ``index`` has a recorded key or a cached note (holds ``_bank_lock``)."""
+        return index in self._samples or index in self._soft or index in self._bank
+
+    def missing_keys(self, text: str) -> tuple[int, ...]:
+        """Keys in ``text`` that are not ready yet (no sample and no cached note)."""
+        indexes = _key_indexes(text)
+        with self._bank_lock:
+            return tuple(index for index in indexes if not self._ready_locked(index))
+
+    def warm_keys_async(self, text: str, pause: float = 0.0002) -> None:
+        """Render the keys in ``text`` on one gentle background worker.
+
+        The worker renders one key at a time and pauses between slices, so the
+        window stays responsive.  A key that is already ready is skipped, and
+        new requests join the same queue instead of starting another thread.
+        """
+        indexes = _key_indexes(text)
+        if not indexes:
+            return
+        with self._bank_lock:
+            for index in indexes:
+                if index not in self._warm_pending:
+                    self._warm_pending.append(index)
+            self._warm_pending = [index for index in self._warm_pending
+                                  if not self._ready_locked(index)]
+            if self._warm_running or not self._warm_pending:
+                return
+            self._warm_running = True
+            self._warm_pause = min(0.01, max(0.0, float(pause)))
+        self._start_key_warm()
+
+    def _start_key_warm(self) -> None:
+        threading.Thread(target=self._run_key_warm, name="synth-keys-warm",
+                         daemon=True).start()
+
+    def _run_key_warm(self) -> None:
+        _RENDER_STATE.pause = self._warm_pause
+        _RENDER_STATE.slice_mask = 4095
+        try:
+            while True:
+                with self._bank_lock:
+                    index = None
+                    while self._warm_pending:
+                        candidate = self._warm_pending.pop(0)
+                        if not self._ready_locked(candidate):
+                            index = candidate
+                            break
+                if index is None:
+                    return
+                self._note(index)
+                time.sleep(0)
+        finally:
+            _RENDER_STATE.pause = 0.0
+            _RENDER_STATE.slice_mask = 2047
+            with self._bank_lock:
+                again = bool(self._warm_pending)
+                if not again:
+                    self._warm_running = False
+            if again:
+                self._start_key_warm()
 
     def warm_async(self) -> None:
-        """Render every note on one background thread (never two warmups at once)."""
+        """Render every note on one background thread (never two warmups at once).
+
+        A warmup asked for while another runs (a new tone arrived) runs again
+        after it, so the cache always ends up made with the active tone.
+        """
         with self._bank_lock:
+            self._warm_wanted += 1
             if self._warming:
                 return
             self._warming = True
 
         def run() -> None:
+            _RENDER_STATE.pause = 0.001
             try:
-                self.warm()
+                while True:
+                    with self._bank_lock:
+                        wanted = self._warm_wanted
+                    for index in self._warm_order():
+                        # Small pauses between render slices keep the window and
+                        # a ringing chord smooth while the bank is built.
+                        self._note(index)
+                        time.sleep(0.001)
+                    with self._bank_lock:
+                        if wanted == self._warm_wanted:
+                            return
             finally:
+                _RENDER_STATE.pause = 0.0
                 with self._bank_lock:
                     self._warming = False
 
         threading.Thread(target=run, name="synth-warmup", daemon=True).start()
 
     def note_on(self, ch: str, hold_seconds: float | None = None, gain: float = 1.0,
-                release_seconds: float = RELEASE_S, deadline: float | None = None) -> bool:
+                release_seconds: float = RELEASE_S, deadline: float | None = None,
+                velocity: float | None = None) -> bool:
         """Start key ``ch``; with ``deadline`` the note and its damper end there.
 
-        The envelope is computed after ``_note`` so a cold render cannot push the
-        note past its step.  Returns ``False`` only for a non-piano key; a note
-        arriving after its deadline is dropped rather than smeared into the next step.
+        ``velocity`` (0..1) picks the soft (L) or loud (H) recorded key; it
+        defaults to the gain, so a softer note uses the softer recording.  A
+        recorded key still rings for ``SAMPLE_RING_S`` after the step, like a
+        Practice press, so Preview sounds like the Practice tab.  The envelope
+        is computed after ``_note`` so a cold render cannot push the note past
+        its step.  Returns ``False`` only for a non-piano key.
         """
         index = _INDEX.get(ch)
         if index is None:
             return False
         release_max = min(1.0, max(0.005, float(release_seconds)))
         remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
-        buf = self._note(index, (remaining or 0.0) + release_max)
+        strength = min(1.0, max(0.0, float(gain if velocity is None else velocity)))
+        buf = self._note(index, (remaining or 0.0) + release_max, strength)
         if deadline is None:
             hold = self.note_seconds if hold_seconds is None else hold_seconds
             hold = min(8.0, max(0.005, float(hold)))
@@ -341,6 +670,13 @@ class Mixer:
                 return True                 # already too late to sound in this step
             release = min(release_max, max(0.002, total * 0.25))
             hold = max(0.002, total - release)
+            if self._has_sample(index):
+                # A piano key does not stop at the end of the step. Preview holds a
+                # recorded key about as long as a Practice press, so the sheet sounds
+                # like the Practice tab instead of a short, dry plink. A fast step gets
+                # a shorter ring: on 16th notes a full ring piles up to the 32-voice
+                # limit and sounds muddy instead of like a piano.
+                hold = max(hold, min(SAMPLE_RING_S, max(0.30, total * 4.0)))
         voice = _Voice(buf, ch, gain)
         with self._lock:
             # Re-striking the same key damps the old string, like a piano jack.
@@ -493,11 +829,13 @@ class SynthBackend:
     def key_down(self, ch: str) -> bool:
         if ch not in KEYMAP:
             return False
-        # The first note of a step leads; the rest of its chord sits slightly back.
-        gain = self._step_gain if self._new_step else 0.88
+        # Every Preview note plays the same loud (H) recording as a Practice key
+        # press, and only the level differs, so both tabs sound like one piano.
+        # The softer (L) keys still give Practice its soft notes (see Practice).
+        gain = self._step_gain if self._new_step else 0.82
         self._new_step = False
         self.mixer.note_on(ch, self.note_seconds, gain, self.release_seconds,
-                           deadline=self._deadline)
+                           deadline=self._deadline, velocity=1.0)
         return True
 
     def key_up(self, ch: str) -> None:          # notes ring out on their own, like a piano
@@ -570,15 +908,48 @@ if _HAVE_QT_AUDIO:
             return 0
 
 
+def preferred_rate() -> int:
+    """The best rate the default output takes for 16-bit mono: 48 kHz first.
+
+    The recorded keys are 44.1 kHz stereo, so the old 22.05 kHz stream threw away
+    every overtone above 11 kHz and sounded muffled.  Asking for the highest rate
+    at start-up also lets the key bank be built once at that rate.
+    """
+    if not _HAVE_QT_AUDIO:
+        return RATE
+    try:
+        device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            # No device yet (headset off): build the bank full-band anyway.  When
+            # the device appears, the sink opens at its rate and no 22 kHz bank
+            # has to be upsampled.
+            return DEVICE_RATES[0]
+        fmt = QAudioFormat()
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        for rate in DEVICE_RATES:
+            fmt.setSampleRate(rate)
+            if device.isFormatSupported(fmt):
+                return rate
+    except Exception:                         # pragma: no cover - depends on the audio stack
+        pass
+    return DEVICE_RATES[0]
+
+
 class AudioOutput(QObject):  # type: ignore[misc]
     """Owns the mixer and, once started, the Qt audio sink that plays it."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.mixer = Mixer()
+        # Set the rate before the key bank loads, so the samples are converted
+        # once at full bandwidth instead of 22.05 kHz and then upsampled.
+        self.mixer = Mixer(preferred_rate())
         self.error = ""
         self._sink = None
         self._device = None
+        # Called after the sink changes the mixer rate, so the recorded keys can
+        # be loaded again from the cache at the new rate, never upsampled.
+        self.on_rate_change = None
 
     @property
     def running(self) -> bool:
@@ -618,13 +989,14 @@ class AudioOutput(QObject):  # type: ignore[misc]
             fmt = QAudioFormat()
             fmt.setChannelCount(1)
             fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-            for rate in (RATE, 44100, 48000):
+            for rate in DEVICE_RATES:
                 fmt.setSampleRate(rate)
                 if dev.isFormatSupported(fmt):
                     break
             else:
                 self.error = "The audio device does not support 16-bit mono sound."
                 return False
+            old_rate = self.mixer.rate
             self.mixer.set_rate(fmt.sampleRate())
             sink = QAudioSink(dev, fmt, self)
             sink.setBufferSize(int(fmt.sampleRate() * 2 * 0.12))
@@ -635,6 +1007,11 @@ class AudioOutput(QObject):  # type: ignore[misc]
                 self.stop()
                 self.error = "The audio output did not start."
                 return False
+            if self.mixer.rate != old_rate and callable(self.on_rate_change):
+                try:
+                    self.on_rate_change()
+                except Exception:                     # a reload must never stop the sound
+                    pass
             self.mixer.warm_async()                    # the first note never waits for the synth
             self.error = ""
             return True

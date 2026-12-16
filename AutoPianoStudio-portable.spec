@@ -2,7 +2,10 @@
 """PyInstaller onedir spec: ``dist\\AutoPianoStudio-portable\\AutoPianoStudio.exe``.
 
 The folder is shipped as ``AutoPianoStudio-portable.zip``: it starts faster than
-the onefile build and antivirus products are friendlier to it.
+the onefile build and antivirus products are friendlier to it. The sound fonts
+in ``Piano_Sound`` (without cache or READ ME) are bundled as ``Piano_Sound/``;
+``piano_sound.install_bundled`` copies them into the user's folder on start and
+never overwrites their own files.
 
 Build with ``pyinstaller --noconfirm AutoPianoStudio-portable.spec``.
 """
@@ -13,6 +16,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH)
 sys.path.insert(0, str(ROOT))
 import version                                    # noqa: E402  (the one version source)
+from tools.build_data import sound_datas          # noqa: E402
 
 VERSION_FILE = ROOT / "build" / "version_info.txt"
 VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -22,7 +26,7 @@ a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(ROOT / "tests" / "songs" / "*.txt"), "demos")],
+    datas=[(str(ROOT / "tests" / "songs" / "*.txt"), "demos")] + sound_datas(ROOT),
     hiddenimports=["PySide6.QtMultimedia"],
     hookspath=[],
     hooksconfig={},

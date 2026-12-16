@@ -142,6 +142,12 @@ class PracticeSession:
         return self.position >= self.total
 
     @property
+    def whole_sheet(self) -> bool:
+        """True when this session covers every step of the sheet."""
+        return (self.total > 0 and self.first_step == 1
+                and self.last_step == self.sheet_total)
+
+    @property
     def current(self) -> PracticeStep | None:
         """The step to play now, or ``None`` when the session is finished."""
         return self.steps[self.position] if not self.finished else None
@@ -180,7 +186,7 @@ class PracticeSession:
 
     def range_text(self) -> str:
         """``Song steps 10-30 of 200`` for a range, ``whole sheet`` for all of it."""
-        if self.first_step == 1 and self.last_step == self.sheet_total:
+        if self.whole_sheet:
             return "whole sheet"
         if self.first_step == self.last_step:
             return f"Song step {self.first_step} of {self.sheet_total}"

@@ -181,18 +181,21 @@ def foreground_title() -> str:
         return ""
 
 
-def list_window_titles(exclude: tuple[str, ...] = ()) -> list[str]:
-    """Titles of the visible top-level windows (for the picker); empty off Windows."""
+def _visible_windows() -> list[tuple[int, str]]:
+    """(process id, title) for each visible top-level window (empty off Windows)."""
     if sys.platform != "win32":
         return []
-    titles: set[str] = set()
+    windows: list[tuple[int, str]] = []
     try:
         import ctypes
+        from ctypes import wintypes
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         user32.IsWindowVisible.argtypes = (ctypes.c_void_p,)
         user32.GetWindowTextLengthW.argtypes = (ctypes.c_void_p,)
         user32.GetWindowTextW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int)
+        user32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p,
+                                                     ctypes.POINTER(wintypes.DWORD))
 
         def visit(hwnd, _lparam) -> bool:
             if user32.IsWindowVisible(hwnd):
@@ -200,12 +203,47 @@ def list_window_titles(exclude: tuple[str, ...] = ()) -> list[str]:
                 if length > 0:
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
-                    titles.add(buf.value)
+                    pid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    windows.append((int(pid.value), buf.value))
             return True
 
         user32.EnumWindows(callback_type(visit), 0)
     except Exception:
         return []
+    return windows
+
+
+def elevated_for_title(target: str) -> bool | None:
+    """Whether a visible window whose title matches ``target`` is elevated.
+
+    The picked game is usually behind this window when Play is clicked, so the
+    foreground check alone misses it. ``None`` means no matching window was
+    found, or its process token could not be read; the caller then falls back
+    to the foreground window.
+    """
+    target = (target or "").strip()
+    if not target:
+        return None
+    if title_matches(target, foreground_title()):
+        state = foreground_is_elevated()
+        if state is not None:
+            return state
+    pids = [pid for pid, title in _visible_windows()
+            if pid and title_matches(target, title)]
+    if not pids:
+        return None
+    states = {state for state in (_elevated_for_pid(pid) for pid in pids) if state is not None}
+    if True in states:                      # any matching window is elevated: warn
+        return True
+    if states:
+        return False
+    return None
+
+
+def list_window_titles(exclude: tuple[str, ...] = ()) -> list[str]:
+    """Titles of the visible top-level windows (for the picker); empty off Windows."""
+    titles = {title for _pid, title in _visible_windows()}
     skip = tuple(x.casefold() for x in exclude)
     return sorted((t for t in titles if t.strip() and not any(s in t.casefold() for s in skip)),
                   key=str.casefold)

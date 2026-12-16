@@ -35,6 +35,8 @@ autopiano.log
 
 # ---- app data written at runtime (see paths.py) ----
 autopiano_settings.ini
+autopiano_settings.ini.bak
+autopiano_settings.ini.corrupt-*
 autopiano_library.json
 autopiano_profiles.json
 autopiano_games.json
@@ -47,3 +49,6 @@ Custom_Themes/
 Backup_Archive/
 Exports/
 .pytest_cache/
+
+# ---- generated piano key cache (see piano_sound.py) ----
+.key-cache/

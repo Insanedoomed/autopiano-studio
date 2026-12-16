@@ -36,7 +36,7 @@ LIBRARY_NAME = "autopiano_library.json"
 PROFILES_NAME = "autopiano_profiles.json"
 GAMES_NAME = "autopiano_games.json"
 EXPORTS_DIR = "Exports"
-DATA_DIRS = ("Setlists", "Custom_Themes", ".history", "Backup_Archive")
+DATA_DIRS = ("Setlists", "Custom_Themes", ".history", "Backup_Archive", "Piano_Sound")
 DATA_FILES = (SETTINGS_NAME, LIBRARY_NAME, PROFILES_NAME, GAMES_NAME, "autorecovery_state.tmp")
 
 #: Song-like ``*.txt`` that are never songs (mirrors ``storage.EXCLUDED_NAMES``).

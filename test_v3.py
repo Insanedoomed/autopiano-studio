@@ -739,6 +739,74 @@ class WindowSaveExportTests(WindowCase):
         self.assertIn("W", win.editor.toPlainText())
         self.assertEqual(win._loaded_filename, "")
 
+    def test_browse_button_opens_sheetmusicgo(self) -> None:
+        win = self.make()
+        with mock.patch.object(self.U.QDesktopServices, "openUrl", return_value=True) as opened:
+            win.browse_btn.click()
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args[0][0].toString(), version.SHEET_SITE_URL)
+        self.assertIn("SheetMusicGo", win._diag_text)
+
+    def test_paste_sheet_button_loads_the_copied_sheet(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("3 0 W r [ Wx ] 0 W " * 20)
+        win.paste_btn.click()
+        self.assertIn("W", win.editor.toPlainText())
+
+    def test_paste_button_reads_a_short_site_sheet(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("3 0 W r [ Wx ] 0 W 3 0 W r")
+        win.paste_btn.click()
+        self.assertTrue(win.space_check.isChecked())
+        self.assertTrue(win.editor.space_is_separator)
+        parsed = eng.parse_sheet(win.editor.toPlainText(), False, True)
+        self.assertEqual(len(parsed.events), 11)
+
+    def test_import_from_clipboard_leaves_a_short_plain_sheet_alone(self) -> None:
+        win = self.make()
+        QApplication.clipboard().setText("a b c d e f g h")
+        self.assertTrue(win._import_clipboard())
+        self.assertFalse(win.space_check.isChecked())
+
+    def test_browse_reports_a_browser_that_will_not_open(self) -> None:
+        win = self.make()
+        with mock.patch.object(self.U.QDesktopServices, "openUrl", return_value=False), \
+                mock.patch.object(self.U.QMessageBox, "warning") as warning:
+            self.assertFalse(win._browse_sheets())
+        warning.assert_called_once()
+
+    def test_song_link_opens_a_specific_sheetmusicgo_page(self) -> None:
+        win = self.make()
+        win.song_link_edit.setText("sheetmusicgo.com/en/robloxpiano/rush-e")
+        with mock.patch.object(self.U.QDesktopServices, "openUrl", return_value=True) as opened:
+            win.open_link_btn.click()
+        opened.assert_called_once()
+        url = "https://www.sheetmusicgo.com/en/robloxpiano/rush-e"
+        self.assertEqual(opened.call_args[0][0].toString(), url)
+        self.assertEqual(win.song_link_edit.text(), url)
+        self.assertEqual(win._tab_source[win._tab_index], url)
+        self.assertIn("Opened", win._diag_text)
+
+    def test_song_link_rejects_another_site(self) -> None:
+        win = self.make()
+        win.song_link_edit.setText("https://example.com/en/robloxpiano/song")
+        with mock.patch.object(self.U.QDesktopServices, "openUrl") as opened:
+            self.assertFalse(win._open_song_link())
+        opened.assert_not_called()
+        self.assertIn("Song link", win._diag_text)
+        self.assertIn("sheetmusicgo.com", win._diag_text)
+
+    def test_song_link_helper_only_accepts_sheetmusicgo(self) -> None:
+        self.assertEqual(version.sheet_url("https://sheetmusicgo.com/x"),
+                         "https://www.sheetmusicgo.com/x")
+        self.assertEqual(version.sheet_url("http://www.sheetmusicgo.com/x"),
+                         "https://www.sheetmusicgo.com/x")
+        self.assertIsNone(version.sheet_url("https://example.com/x"))
+        self.assertIsNone(version.sheet_url("https://sheetmusicgo.com.evil.example/x"))
+        self.assertIsNone(version.sheet_url("https://sheetmusicgo.com@evil.example/x"))
+        self.assertIsNone(version.sheet_url("https://www.sheetmusicgo.com/\x00x"))
+        self.assertIsNone(version.sheet_url("javascript:alert(1)"))
+
     def test_batch_export_writes_one_sheet_per_song_without_clashes(self) -> None:
         win = self.make()
         dest = _tmp(self) / "Sheets"

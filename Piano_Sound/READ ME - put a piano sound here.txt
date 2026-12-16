@@ -1,0 +1,38 @@
+AUTO PIANO STUDIO - PIANO SOUND
+
+The app includes the "Legacy Grand Piano" sound font. It copies it here on
+start and restores any missing file. It never overwrites your files. Pick
+a sound in the Piano sound list in Practice or on the Preview card. Retro
+is the built-in piano.
+
+You can add your own sound in one of three ways.
+
+1. KEY SAMPLES (best): put a folder of recorded keys here. Name each file
+   by its note, for example A4vH.flac, C#3.wav or B3vL.flac. The app gives
+   every piano key the nearest recorded key, so it plays the real samples.
+   H means loud, L means soft. A loud note uses H; a softer note uses L, so
+   the piano has dynamics. Each folder here is its own soundfont. The
+   Piano sound list shows every set and Retro (the built-in piano). The
+   first start converts a set once and saves it in a .key-cache folder next
+   to the keys, so later starts are quick.
+
+2. SOUNDFONT (SF2) OR SFZ: put a .sf2 file here, for example
+   "YDP Grand Piano.sf2", or an .sfz file with its samples, for example
+   "Salamander.sfz". Keep the samples where the .sfz file points to them;
+   if you rename or move the sample folder next to the .sfz file, the app
+   still looks for the samples there. The app reads the piano zones and uses
+   their samples for every key. Click Reload after you add the file: a new
+   sound is picked and loaded for you. The first load converts the keys
+   once; later starts read the saved bank.
+
+3. ONE RECORDING: put a single piano file here. The app reads the piano
+   tone in that file and gives that tone to its own piano. A solo piano
+   gives the best match; a full song works, but the match is rougher.
+
+Then open the app and click Reload on the Preview card or in Learning aids
+(Practice > Learning aids > Piano sound). Use Folder on either card to open
+this folder. Retro is the built-in sound; the app remembers your choice.
+
+Files: MP3, WAV, OGG, FLAC, M4A, AAC, OPUS, a SoundFont (SF2) or an SFZ file.
+
+Nothing is uploaded. Your files stay on this PC.

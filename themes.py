@@ -271,6 +271,21 @@ _NEW: tuple[Theme, ...] = (
                       key_hot="#0033cc", note_style="outline", panel_alpha=0.97)),
 )
 
+_V16: tuple[Theme, ...] = (
+    # ---- V1.6: three more skins, each with its own HUD palette ----------------
+    Theme("Lavender", "#f4f0fa", "#ffffff", "#241b36", "#5b4d73", "#7c3aed", "#c026d3",
+          light=True,
+          hud=HudSkin(key_white="#fffaff", key_black="#241633", key_label="#74658a",
+                      note_style="pill")),
+    Theme("Citrine", "#141205", "#221d08", "#fffbe6", "#d8cf9a", "#eab308", "#84cc16", 0.22,
+          hud=HudSkin(key_white="#fffdf2", key_black="#1b1706", key_label="#8a8050",
+                      note_style="block")),
+    Theme("Rose Gold", "#fdf3f0", "#ffffff", "#3b2020", "#7d5a55", "#b76e79", "#e0a96d",
+          light=True,
+          hud=HudSkin(key_white="#fffdfb", key_black="#321b1b", key_label="#98706b",
+                      note_style="pill")),
+)
+
 _V14: tuple[Theme, ...] = (
     # ---- V1.4: deeper, more saturated skins with their own HUD palettes ------
     Theme("Cobalt", "#070d1a", "#0f1a2e", "#e8f1ff", "#a9c1e0", "#3b82f6", "#06b6d4", 0.30,
@@ -292,7 +307,7 @@ _V14: tuple[Theme, ...] = (
 )
 
 #: All built-in themes. Indexes 0-8 are the original nine, in their original order.
-THEMES: tuple[Theme, ...] = _ORIGINAL + _NEW + _V14
+THEMES: tuple[Theme, ...] = _ORIGINAL + _NEW + _V14 + _V16
 ORIGINAL_COUNT = len(_ORIGINAL)
 
 

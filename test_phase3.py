@@ -831,6 +831,119 @@ class WindowPhase3Tests(base.WindowTestCase):
         self._wait(lambda: self.engine.state == eng.STOPPED)
         win._audio = None
 
+    def test_a_cold_preview_run_waits_for_its_notes_without_blocking(self) -> None:
+        from types import SimpleNamespace
+        import piano_sound as PS
+        PS.set_active(PS.STUDIO)
+        self.addCleanup(PS.set_active, PS.STUDIO)
+        win = self.make()
+        mixer = audio.Mixer(rate=8000)
+        win._audio = SimpleNamespace(mixer=mixer, running=True, start=lambda: True, error="",
+                                     set_volume=lambda _v: None,
+                                     warm_keys=mixer.warm_keys)
+        win._switch = SimpleNamespace(use_preview=True)
+        self.addCleanup(setattr, win, "_audio", None)
+        self.addCleanup(setattr, win, "_switch", None)
+        win.editor.setPlainText("c d e f")
+        win._play_now()
+        self.assertEqual(self.engine.state, eng.STOPPED)       # the window was not blocked
+        self.assertIsNotNone(win._pending_start)
+        self.assertIn("Preparing", win._diag_text)
+        self.assertIn("Preparing", win.preview_sound_status.text())
+        self.assertTrue(win._pending_start_timer.isActive())
+        self._wait(lambda: self.engine.state != eng.STOPPED, 5.0)
+        self.assertIsNone(win._pending_start)
+        self.assertFalse(win._pending_start_timer.isActive())
+        self.assertEqual(mixer.missing_keys("cdef"), ())
+        self._wait(lambda: self.engine.state == eng.STOPPED, 5.0)
+
+    def test_stop_cancels_a_preview_run_that_is_still_waiting(self) -> None:
+        from types import SimpleNamespace
+        import piano_sound as PS
+        PS.set_active(PS.STUDIO)
+        self.addCleanup(PS.set_active, PS.STUDIO)
+        win = self.make()
+        mixer = SimpleNamespace(missing_keys=lambda _keys: (24,),
+                                warm_keys_async=lambda _keys, **_kw: None)
+        win._audio = SimpleNamespace(mixer=mixer, running=True, start=lambda: True, error="",
+                                     set_volume=lambda _v: None)
+        win._switch = SimpleNamespace(use_preview=True)
+        self.addCleanup(setattr, win, "_audio", None)
+        self.addCleanup(setattr, win, "_switch", None)
+        win.editor.setPlainText("c d e")
+        win._play_now()
+        self.assertIsNotNone(win._pending_start)
+        win.stop()
+        self.assertIsNone(win._pending_start)
+        self.assertFalse(win._pending_start_timer.isActive())
+        self.assertEqual(self.engine.state, eng.STOPPED)
+        self.assertIn("Stopped before the run started", win._diag_text)
+
+    def test_turning_preview_off_cancels_a_waiting_run(self) -> None:
+        from types import SimpleNamespace
+        import piano_sound as PS
+        win = self.make()
+        mixer = SimpleNamespace(missing_keys=lambda _keys: (24,),
+                                warm_keys_async=lambda _keys, **_kw: None,
+                                all_off=lambda *_a: None)
+        win._audio = SimpleNamespace(mixer=mixer, running=True, start=lambda: True, stop=lambda: None,
+                                     error="", set_volume=lambda _v: None)
+        win._switch = SimpleNamespace(use_preview=False)
+        self.addCleanup(setattr, win, "_audio", None)
+        self.addCleanup(setattr, win, "_switch", None)
+        win.preview_check.setChecked(True)
+        self.assertTrue(win._switch.use_preview)
+        win.editor.setPlainText("c d e")
+        win._play_now()
+        self.assertIsNotNone(win._pending_start)
+        win.preview_check.setChecked(False)
+        self.assertIsNone(win._pending_start)
+        self.assertFalse(win._pending_start_timer.isActive())
+        self.assertFalse(win._switch.use_preview)
+        self.assertEqual(self.engine.state, eng.STOPPED)
+
+    def test_a_broken_warmer_does_not_leave_a_run_waiting(self) -> None:
+        from types import SimpleNamespace
+        import piano_sound as PS
+        PS.set_active(PS.STUDIO)
+        self.addCleanup(PS.set_active, PS.STUDIO)
+        win = self.make()
+
+        def explode(_keys, **_kw):
+            raise RuntimeError("boom")
+
+        mixer = SimpleNamespace(missing_keys=lambda _keys: (24,), warm_keys_async=explode)
+        win._audio = SimpleNamespace(mixer=mixer, running=True, start=lambda: True, error="",
+                                     set_volume=lambda _v: None)
+        win._switch = SimpleNamespace(use_preview=True)
+        self.addCleanup(setattr, win, "_audio", None)
+        self.addCleanup(setattr, win, "_switch", None)
+        win.editor.setPlainText("c d e")
+        win._play_now()
+        self.assertIsNone(win._pending_start)
+        self.assertFalse(win._pending_start_timer.isActive())
+        self.assertEqual(self.engine.state, eng.STOPPED)
+        self.assertIn("Could not prepare", win._diag_text)
+
+    def test_switch_to_retro_warms_its_test_chord_and_open_sheet(self) -> None:
+        from types import SimpleNamespace
+        import piano_sound as PS
+        PS.set_active(PS.STUDIO)
+        self.addCleanup(PS.set_active, PS.STUDIO)
+        win = self.make()
+        mixer = audio.Mixer(rate=8000)
+        win._audio = SimpleNamespace(mixer=mixer, running=True, start=lambda: True, error="",
+                                     set_volume=lambda _v: None)
+        win._switch = SimpleNamespace(use_preview=True)
+        self.addCleanup(setattr, win, "_audio", None)
+        self.addCleanup(setattr, win, "_switch", None)
+        win.editor.setPlainText("c d e")
+        win.warm_retro_soon()
+        self.assertTrue(win._retro_warm_timer.isActive())
+        win._warm_retro_now()                           # skip the 40 ms timer in this test
+        wanted = "".join(audio.CHROMATIC[i] for i in audio.TEST_KEYS) + "cde"
+        self._wait(lambda: not mixer.missing_keys(wanted), 5.0)
+
     def test_play_warms_every_key_before_starting_the_engine(self) -> None:
         from types import SimpleNamespace
 
@@ -1171,6 +1284,28 @@ class SynthTests(unittest.TestCase):
         peak = max(abs(s) for s in array("h", pcm))
         self.assertGreaterEqual(peak, 30000)             # it did reach the ceiling
         self.assertLessEqual(peak, 32767)                # ...without wrapping to a click
+        self.assertLess(audio._soft_clip(1_000_000.0), 32767)   # no flat top, however loud
+        self.assertGreater(audio._soft_clip(1_000_000.0), 30000)
+
+    def test_missing_keys_lists_only_notes_not_ready(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        a, b = audio.CHROMATIC.index("a"), audio.CHROMATIC.index("b")
+        mixer.warm_keys("a")
+        self.assertEqual(mixer.missing_keys("ab"), (b,))
+        mixer.set_sample(b, array("h", [1] * 20))
+        self.assertEqual(mixer.missing_keys("ab"), ())
+
+    def test_the_gentle_key_warmer_builds_notes_in_the_background(self) -> None:
+        mixer = audio.Mixer(rate=8000)
+        self.assertEqual(mixer.missing_keys("ab"),
+                         (audio.CHROMATIC.index("a"), audio.CHROMATIC.index("b")))
+        mixer.warm_keys_async("ab", pause=0.0)
+        deadline = time.time() + 5.0
+        while mixer.missing_keys("ab") and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(mixer.missing_keys("ab"), ())
+        self.assertIn(audio.CHROMATIC.index("a"), mixer._bank)
+        self.assertIn(audio.CHROMATIC.index("b"), mixer._bank)
 
     def test_stealing_old_voices_fades_them_out_instead_of_cutting_them(self) -> None:
         mixer = audio.Mixer(rate=8000)
@@ -1184,7 +1319,7 @@ class SynthTests(unittest.TestCase):
     def test_the_audio_pull_is_small_enough_to_keep_onsets_on_their_step(self) -> None:
         self.assertEqual(audio.pull_frames(16384), audio.MAX_PULL_FRAMES)
         self.assertEqual(audio.pull_frames(2), 1)               # never returns zero frames
-        self.assertLessEqual(audio.MAX_PULL_FRAMES, 256)       # < 12 ms at 22.05 kHz
+        self.assertLessEqual(audio.MAX_PULL_FRAMES, 256)       # < 6 ms at 48 kHz
 
     def test_a_steps_notes_are_silent_when_the_next_step_begins(self) -> None:
         mixer = audio.Mixer(rate=8000)

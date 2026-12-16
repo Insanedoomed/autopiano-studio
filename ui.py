@@ -11,10 +11,12 @@ live theme switching with a crossfade, and remembered theme / layout / window si
 
 from __future__ import annotations
 
+import random
+import re
 from collections import OrderedDict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 import math
 import os
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
 
 import app_install
 import categories as cat
+import command_palette
 import engine as eng
 import feel
 import focus_guard
@@ -50,6 +53,7 @@ from editor_tools import SheetEditor
 from engine import (PAUSED, PLAYING, STOPPED, Engine, Job, PlaybackClock,
                     PlayInfo, PlaySettings, StepInfo, bpm_to_ms, build_plan, format_clock,
                     ms_to_bpm, parse_sheet, quantize_sheet, scrubber_text, sheet_stats)
+import hotkey_ui
 from hotkey_ui import FULLSCREEN_KEY
 from hud import HudOverlay
 from library_ui import HistoryDialog, ask_category
@@ -209,6 +213,7 @@ class _HeaderStrip(QFrame):
         manager.spaced(self._flow, (1, 0.5, 1, 0.5), 1)
         self._caps: dict[str, KeyCap] = {}
         self._pairs: dict[str, tuple[QWidget, str]] = {}
+        self._labels: dict[str, QLabel] = {}
         self._items: dict[str, _HeaderItem] = {}
         for (cap, label), action in zip(pairs, HEADER_ACTIONS):
             item = _HeaderItem(action, self)
@@ -227,6 +232,7 @@ class _HeaderStrip(QFrame):
             self._flow.addWidget(item)
             self._caps[action] = key
             self._pairs[action] = (item, label)
+            self._labels[action] = text
             self._items[action] = item
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
@@ -241,8 +247,8 @@ class _HeaderStrip(QFrame):
             text = bindings.get(action, "")
             if text:
                 cap.setText(text)
-            item, label = self._pairs[action]
-            item.setToolTip(self._tip(action, text or cap.text(), label))
+            item, _label = self._pairs[action]
+            item.setToolTip(self._tip(action, text or cap.text(), self.caption(action)))
         self._flow.invalidate()
         self.updateGeometry()
         self.update()
@@ -251,12 +257,40 @@ class _HeaderStrip(QFrame):
         """The cap text for one action (used by the tests)."""
         return self._caps[action].text()
 
+    def set_caption(self, action: str, text: str) -> None:
+        """Change the label beside one cap (for example ``Preview on``)."""
+        item, _label = self._pairs[action]
+        widget = self._labels[action]
+        if widget.text() == text:
+            return
+        widget.setText(text)
+        item.setToolTip(self._tip(action, self._caps[action].text(), text))
+        self._flow.invalidate()
+        self.updateGeometry()
+        self.update()
+
+    def caption(self, action: str) -> str:
+        """The label beside one cap (used by the tests)."""
+        return self._labels[action].text()
+
     def _tip(self, action: str, cap: str, label: str) -> str:
         """The tooltip for one cap (F11 is local to this window)."""
         if action == "fullscreen":
             return (f"{cap}: Full screen. Click here to toggle full screen while this window "
                     "has the focus. Plain F11 is kept for this window.")
         return f"{cap}: {label}. Click here to {label.lower()}."
+
+
+@dataclass(frozen=True)
+class _TimingUndo:
+    """The tempo and length to restore after one Paste timing."""
+
+    mode: str
+    bpm: float
+    delay: int
+    div: int
+    length: str
+    match: float | None
 
 
 class MainWindow(Phase3Mixin, QMainWindow):
@@ -299,8 +333,18 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._tab_saved_swing: dict[int, int] = {}  # swing that is already saved per tab
         self._tab_tempo: dict[int, tuple[float, int, str, int]] = {}       # BPM/delay/mode/div per tab
         self._tab_saved_tempo: dict[int, tuple[float, int, str, int]] = {}  # saved timing per tab
+        self._tab_source: dict[int, str] = {}       # each tab's SheetMusicGo link
+        self._tab_length: dict[int, str] = {}       # each tab's Match length text
+        self._tab_note: dict[int, str] = {}         # each tab's own note
+        self._tab_saved_source: dict[int, str] = {}  # link at the tab's last save/load
+        self._tab_saved_length: dict[int, str] = {}  # length at the tab's last save/load
+        self._tab_saved_note: dict[int, str] = {}    # note at the tab's last save/load
+        self._palette = None                         # the open Ctrl+K palette
+        self._pending_start = None                    # a Preview run waiting for its keys
+        self._pending_keys = ""
         self._mark_texts: dict[int, OrderedDict[str, list]] = {}  # recent text states, for undo/redo
         self._match_target: float | None = None  # length typed into Match length, until tempo changes
+        self._timing_undo: _TimingUndo | None = None
         self._loaded_category = "General"
         self._library = lib.LibraryIndex(self._folder)
         self._lib_state = lib.LibraryState.load(self._folder)
@@ -313,6 +357,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._pending_step: StepInfo | None = None
         self._last_recovery = ""
         self._diag_text = "Idle"
+        self._admin_hint = ""
         self._welcome_dialog = None
         self._hotkey_restarts = 0
         self._export_dir: Path | None = None
@@ -333,6 +378,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
                           apply=False)
         self._build_ui()
         QShortcut(QKeySequence(FULLSCREEN_KEY), self, activated=self.toggle_fullscreen)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.open_command_palette)
         self._wire_engine()
         self._start_timers()
         self._on_dash_toggled(self.dash_check.isChecked())      # highlighters (timers must exist first)
@@ -401,6 +447,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.page_hint = QLabel(PAGE_HINTS[0])
         self.page_hint.setObjectName("pagesub")
         hint_row.addWidget(self.page_hint, 1)
+        self.command_btn = Button("", "search", variant="ghost", size="sm")
+        self.command_btn.setToolTip("Search pages, actions and songs (Ctrl+K)")
+        self.command_btn.setAccessibleName("Command palette")
+        self.command_btn.clicked.connect(self.open_command_palette)
+        hint_row.addWidget(self.command_btn, 0, Qt.AlignmentFlag.AlignRight)
         self.theme_chip = ThemeChip()               # every page: the skin, one click away
         self.theme_chip.clicked.connect(self._open_theme_page)
         hint_row.addWidget(self.theme_chip, 0, Qt.AlignmentFlag.AlignRight)
@@ -469,6 +520,10 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._autosave.setInterval(5000)
         self._autosave.timeout.connect(self._autosave_tick)
         self._autosave.start()
+
+        self._pending_start_timer = QTimer(self)     # starts a run once its Retro keys are ready
+        self._pending_start_timer.setInterval(25)
+        self._pending_start_timer.timeout.connect(self._poll_pending_start)
 
     # ------------------------------------------------------------- helpers
 
@@ -664,8 +719,129 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return None
         return secs if secs > 0 else None
 
-    def _on_length_edit(self) -> None:
+    @staticmethod
+    def _length_text(seconds: float) -> str:
+        """Format seconds as the ``mm:ss`` text Match length accepts."""
+        total = int(round(seconds))
+        hours, rest = divmod(total, 3600)
+        minutes, secs = divmod(rest, 60)
+        return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+    def _site_timing_values(self, text: str) -> tuple[list[float], list[float]]:
+        """Return the distinct lengths and BPM values in a copied site line."""
+        lengths: list[float] = []
+        for match in re.finditer(r"\b(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)\b", text):
+            value = self._parse_length(match.group(0))
+            if value is not None and value not in lengths:
+                lengths.append(value)
+        bpms: list[float] = []
+        for match in re.finditer(r"(?<![\d.])(\d{1,4}(?:\.\d+)?)\s*BPM\b", text, re.IGNORECASE):
+            value = float(match.group(1))
+            if 1.0 <= value <= 9999.0 and value not in bpms:
+                bpms.append(value)
+        return lengths, bpms
+
+    def paste_timing(self) -> bool:
+        """Fill Match length and Target BPM from a copied site line."""
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            self._set_diag("Paste timing: copy the site's time and BPM first.")
+            return False
+        lengths, bpms = self._site_timing_values(text)
+        if len(lengths) > 1 or len(bpms) > 1:
+            self._set_diag("Paste timing: copy only the site's time and BPM line, not the page.")
+            return False
+        secs = lengths[0] if lengths else None
+        bpm = bpms[0] if bpms else None
+        if secs is None and bpm is None:
+            self._set_diag("Paste timing: no time or BPM found. Copy a line like 01:29 120 BPM.")
+            return False
+        before = _TimingUndo(self._mode, self.bpm_spin.value(), self.delay_spin.value(),
+                             int(self.div_combo.currentText()), self.length_edit.text(),
+                             self._match_target)
+        if bpm is not None:
+            self._silent(self.bpm_spin, lambda: self.bpm_spin.setValue(bpm))
+            self._set_mode("bpm")
+        if secs is not None:
+            self.length_edit.setText(self._length_text(secs))
+            fitted = self._on_length_edit()
+            head = (f"Site timing {self._fmt_duration(secs)} / {bpm:g} BPM." if bpm is not None
+                    else f"Site length {self._fmt_duration(secs)}.")
+            self._set_diag(f"{head} {self._diag_text}" if fitted
+                           else f"{head} Add notes first; Match length needs a sheet to fit.")
+        else:
+            self.length_edit.clear()
+            self._match_target = None
+            self._set_diag(f"Site BPM {bpm:g}. Type the site's length in Match length if it has one.")
+        self._timing_undo = before
+        if hasattr(self, "undo_timing_btn"):
+            self.undo_timing_btn.setEnabled(True)
+        self._tab_length[self._tab_index] = self.length_edit.text()
+        return True
+
+    def _clear_timing_undo(self) -> None:
+        """Forget the one-step timing undo (after a song or track change)."""
+        self._timing_undo = None
+        button = getattr(self, "undo_timing_btn", None)
+        if button is not None:
+            button.setEnabled(False)
+
+    def _reset_song_fields(self) -> None:
+        """Forget the link, length, match target and timing undo of the old sheet."""
+        if hasattr(self, "song_link_edit"):
+            self.song_link_edit.clear()
+        if hasattr(self, "length_edit"):
+            self.length_edit.clear()
+        if hasattr(self, "song_note"):
+            self.song_note.clear()
+        self._tab_source[self._tab_index] = ""
+        self._tab_length[self._tab_index] = ""
+        self._tab_note[self._tab_index] = ""
+        self._match_target = None
+        self._clear_timing_undo()
+
+    def undo_paste_timing(self) -> bool:
+        """Restore the tempo and length from before the last Paste timing."""
+        snap = self._timing_undo
+        if snap is None:
+            self._set_diag("Paste timing: nothing to undo.")
+            return False
+        self._restore_tempo((snap.bpm, snap.delay, snap.mode, snap.div))
+        self.length_edit.setText(snap.length)
+        self._match_target = snap.match
+        self._tab_length[self._tab_index] = snap.length
+        self._clear_timing_undo()
+        self._set_diag("Paste timing undone: the previous tempo and length are back.")
+        return True
+
+    def _open_url(self, url: str, title: str) -> bool:
+        """Open ``url`` in the default browser; warn when Windows refuses."""
+        if QDesktopServices.openUrl(QUrl(url)):
+            return True
+        QMessageBox.warning(self, title,
+                            "Could not open your browser. Open this page yourself:\n" + url)
+        return False
+
+    def _open_song_link(self) -> bool:
+        """Open one SheetMusicGo song link in the default browser."""
+        raw = self.song_link_edit.text().strip()
+        if not raw:
+            self._set_diag("Song link: paste a SheetMusicGo song link first.")
+            return False
+        url = version.sheet_url(raw)
+        if not url:
+            self._set_diag("Song link: use a sheetmusicgo.com link only.")
+            return False
+        self.song_link_edit.setText(url)
+        self._tab_source[self._tab_index] = url
+        if not self._open_url(url, "Song link"):
+            return False
+        self._set_diag("Opened the song link in your browser.")
+        return True
+
+    def _on_length_edit(self) -> bool:
         """Set the BPM so the sheet lasts as long as the length printed next to it."""
+        self._match_target = None                    # this edit replaces the old match
         st = self._settings_from_ui()
         parsed = parse_sheet(self.editor.toPlainText(), st.dash_is_rest, st.space_is_separator)
         full = replace(st, loop_start_pct=0.0, loop_end_pct=100.0)   # the printed length is the sheet's
@@ -673,7 +849,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         target = self._parse_length(self.length_edit.text())
         if target is None or not steps:
             self._set_diag("Match length: type the sheet's length as mm:ss (for example 3:06).")
-            return
+            return False
         div = self._best_division(steps, target, st)
         if div != int(self.div_combo.currentText()):
             self._silent(self.div_combo, lambda: self.div_combo.setCurrentText(str(div)))
@@ -689,6 +865,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._set_diag(f"Match length {self._fmt_duration(target)}: {bpm:g} BPM, Division {div}, "
                        f"{step_ms} ms per step, {self._fmt_duration(achieved)}{miss}")
         self._match_target = target
+        return True
 
     def _best_division(self, steps: int, seconds: float, st: PlaySettings) -> int:
         """The grid whose fitted BPM lands closest to the Target BPM on screen."""
@@ -703,11 +880,11 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 div, best = option, gap
         return div
 
-    def _on_paste(self, whole: bool) -> None:
-        """A pasted site sheet separates its notes with spaces, so read it that way at once."""
+    def _on_paste(self, whole: bool, site_copy: bool = False) -> None:
+        """A whole new sheet drops the old link and length; a site copy reads spaces as separators."""
         if not whole:
             return                                # a snippet in a saved song never changes its reading
-        self._match_target = None
+        self._reset_song_fields()
         if getattr(self, "_marks", None):
             self._marks = []                      # a new sheet has new notes: old offsets mean nothing
             self._refresh_marks()
@@ -716,7 +893,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         st = self._settings_from_ui()
         steps = len(build_plan(parse_sheet(text, st.dash_is_rest, st.space_is_separator), st).steps)
-        if not self._looks_like_site_copy(text, steps):
+        if not site_copy and not self._looks_like_site_copy(text, steps):
             return
         self._silent(self.space_check, lambda: self.space_check.setChecked(True))
         if self.mode_seg.currentIndex() == 1:         # BPM grid: the site's groups are eighth notes
@@ -882,14 +1059,27 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 self._tab_swing[old] = self.swing_spin.value()
             if hasattr(self, "bpm_spin"):
                 self._tab_tempo[old] = self._tempo_state()
+            if hasattr(self, "song_link_edit"):
+                self._tab_source[old] = self.song_link_edit.text()
+                self._tab_length[old] = self.length_edit.text()
+            if hasattr(self, "song_note"):
+                self._tab_note[old] = self.song_note.text()
             self._taps.clear()                 # a tap attempt belongs to the track it was made on
             self.song_name.setText(self._tab_names.get(index, "New Track"))
+            if hasattr(self, "song_note"):
+                self._silent(self.song_note, lambda: self.song_note.setText(
+                    self._tab_note.get(index, "")))
         self._tab_index = index
         if hasattr(self, "_marks"):
             self._marks = list(self._tab_marks.get(index, ()))
             self._saved_marks = self._tab_saved_marks.get(index, "")
         self._loaded_filename, self._loaded_category = self._tab_loaded.get(
             index, ("", cat.DEFAULT_CATEGORY))
+        if hasattr(self, "song_link_edit"):
+            self.song_link_edit.setText(self._tab_source.get(index, ""))
+            self.length_edit.setText(self._tab_length.get(index, ""))
+        self._match_target = None              # the shown length belongs to the song, not a new fit
+        self._clear_timing_undo()
         if hasattr(self, "swing_spin"):
             self._silent(self.swing_spin, lambda: self.swing_spin.setValue(
                 self._tab_swing.get(index, 0)))
@@ -914,6 +1104,13 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     # ------------------------------------------------------------- playback
 
+    def _waiting_for_keys(self) -> bool:
+        """True while a Preview run waits for its keys; say that on the status line."""
+        if self._pending_start is None:
+            return False
+        self._set_diag("Preparing the piano sound...")
+        return True
+
     def play(self) -> None:
         """F4 / PLAY: play the active sheet (after the 3-2-1 when it is on)."""
         practice = getattr(self, "practice_page", None)
@@ -921,6 +1118,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._set_diag("Practice is open, so no key was sent to the game.")
             return
         if self._engine.state != STOPPED or self.count_in_pending():
+            return
+        if self._waiting_for_keys():
             return
         self._check_admin_hint()
         if is_placeholder(self.editor.toPlainText()):
@@ -944,17 +1143,27 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return
         if not self.preview_ready():
             return
-        # Every key this run will use must be in the bank before the engine starts:
-        # rendering a cold note inside the engine thread delays the next step.
-        self._warm_plan(plan)
-        self._play_editor, self._play_offset = self.editor, 0
-        self._play_mode = "cursor"
-        self._engine.start([Job(title, text, st, from_editor=True)], self.rpt_check.isChecked())
-        self._touch_recent(self._loaded_filename[:-4] if self._loaded_filename else "")
+        # Every key this run will use must be ready before the engine starts.
+        # Cached keys start at once; missing Retro notes warm in the background
+        # and the run starts when they are ready, so the window never freezes.
+        keys = "".join(step.keys for step in plan.steps)
+        editor = self.editor
+        repeat = self.rpt_check.isChecked()
+        loaded = self._loaded_filename
+
+        def begin() -> None:
+            self._play_editor, self._play_offset = editor, 0
+            self._play_mode = "cursor"
+            self._engine.start([Job(title, text, st, from_editor=True)], repeat)
+            self._touch_recent(loaded[:-4] if loaded else "")
+
+        self._start_preview_run(keys, begin)
 
     def play_queue(self) -> None:
         """Play the queued tracks in order, each at its own saved tempo."""
         if self._engine.state != STOPPED or self.count_in_pending() or not self._queue:
+            return
+        if self._waiting_for_keys():
             return
         if self.start_count_in(self._play_queue_now):
             return
@@ -1003,15 +1212,22 @@ class MainWindow(Phase3Mixin, QMainWindow):
                        for step in build_plan(parse_sheet(job.sheet, job.settings.dash_is_rest,
                                                           job.settings.space_is_separator),
                                               job.settings).steps)
-        self._warm_preview(warm)
-        self._play_editor, self._play_offset = None, 0
-        self._engine.start(jobs, self.rpt_check.isChecked())
+        repeat = self.rpt_check.isChecked()
+
+        def begin() -> None:
+            self._play_editor, self._play_offset = None, 0
+            self._engine.start(jobs, repeat)
+
+        self._start_preview_run(warm, begin)
 
     def stop(self) -> None:
-        """F5 / STOP (it also cancels a running count-in, so nothing starts)."""
+        """F5 / STOP, and the palette's Stop (it also cancels a count-in)."""
         self.cancel_count_in()
         self.cancel_resume()
+        pending = self.cancel_pending_start()
         self._engine.stop()
+        if pending and self._engine.state == STOPPED:
+            self._set_diag("Stopped before the run started.")
 
     def toggle_pause(self) -> None:
         """F3 / PAUSE: pause or resume (only while a run is active)."""
@@ -1039,7 +1255,53 @@ class MainWindow(Phase3Mixin, QMainWindow):
                                     "warn" if suspended else "ok")
 
     def on_hotkey_failed(self, names: str) -> None:
-        self._set_diag(f"Could not register hotkey(s): {names} (used by another program?)")
+        """A key is owned by another program: say so, and try again for a while."""
+        self._set_diag(f"Could not register hotkey(s): {names} (used by another program?). "
+                       "Retrying for about a minute; press Retry keys on the Hotkeys page after "
+                       "that. The F-keys still work while this window has the focus.")
+        button = getattr(self, "retry_keys_btn", None)
+        if button is not None:
+            button.setEnabled(True)
+        manager = self._hotkeys
+        if manager is not None and hasattr(manager, "retry_failed"):
+            self._hotkey_retry_left = 12
+            self._hotkey_retry.start()
+
+    def on_hotkey_recovered(self, names: str) -> None:
+        """The retry won the key back (or the other program let it go)."""
+        self._hotkey_retry.stop()
+        button = getattr(self, "retry_keys_btn", None)
+        if button is not None:
+            button.setEnabled(False)
+        self._set_diag(f"Hotkey(s) work again: {names}")
+
+    def retry_hotkeys(self) -> None:
+        """Try failed F-keys again now, for another minute, without a restart."""
+        manager = self._hotkeys
+        if manager is None or not hasattr(manager, "retry_failed"):
+            self._set_diag("Hotkeys are off, so there is nothing to retry.")
+            return
+        if not manager.retry_failed():
+            self._set_diag("Nothing to retry right now. Every hotkey is registered, or hotkeys "
+                           "are suspended or off.")
+            return
+        self._hotkey_retry_left = 12
+        self._hotkey_retry.start()
+        self._set_diag("Trying the failed hotkeys again for about a minute. The F-keys still "
+                       "work while this window has the focus.")
+
+    def _retry_hotkeys(self) -> None:
+        """Ask the hotkey thread to register the failed keys again, a few times."""
+        manager = self._hotkeys
+        self._hotkey_retry_left -= 1
+        if (manager is None or not hasattr(manager, "retry_failed")
+                or not manager.retry_failed()):
+            self._hotkey_retry.stop()
+            return
+        if self._hotkey_retry_left <= 0:
+            self._hotkey_retry.stop()
+            self._set_diag("The hotkey is still used by another program. Close it, then press "
+                           "Retry keys on the Hotkeys page.")
 
     def _toggle_suspend(self) -> None:
         if self._hotkeys is not None:
@@ -1279,13 +1541,54 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._lib_state.save()
         self.library_panel.rebuild(names)
 
+    @staticmethod
+    def _safe_source(text: str) -> str:
+        """A safe SheetMusicGo URL from ``text``, or "" for another site."""
+        return version.sheet_url(text or "") or ""
+
+    def _valid_length(self, text: str) -> str:
+        """The Match length in ``text`` when it is readable, or ""."""
+        text = (text or "").strip()
+        return text if self._parse_length(text) is not None else ""
+
+    def _source_from_ui(self) -> str:
+        """The link box as a safe SheetMusicGo URL; "" when it is empty or another site."""
+        edit = getattr(self, "song_link_edit", None)
+        return self._safe_source(edit.text()) if edit is not None else ""
+
+    def _length_from_ui(self) -> str:
+        """The Match length text when it is valid; "" when it is empty or unreadable."""
+        edit = getattr(self, "length_edit", None)
+        return self._valid_length(edit.text()) if edit is not None else ""
+
+    def _comment_from_ui(self) -> str:
+        """The song note as it will be saved (one trimmed line, at most 200 chars)."""
+        edit = getattr(self, "song_note", None)
+        return (edit.text().strip()[:storage.MAX_NOTE] if edit is not None else "")
+
     def _song_from_ui(self, category: str) -> storage.SongData:
+        extras = dict(self.song_extras())
+        source = self._source_from_ui()
+        if source:
+            extras[storage.SOURCE_KEY] = source
+        else:
+            extras.pop(storage.SOURCE_KEY, None)
+        length = self._length_from_ui()
+        if length:
+            extras[storage.LENGTH_KEY] = length
+        else:
+            extras.pop(storage.LENGTH_KEY, None)
+        note = self._comment_from_ui()
+        if note:
+            extras[storage.NOTE_KEY] = note
+        else:
+            extras.pop(storage.NOTE_KEY, None)
         return storage.SongData(
             sheet=self.editor.toPlainText(), delay_ms=self.delay_spin.value(), category=category,
             bpm=self.bpm_spin.value(), beat_div=int(self.div_combo.currentText()), mode=self._mode,
             speed=self.speed_slider.value() / 10.0, transpose=self.trans_combo.currentIndex() - 3,
             humanize=self.human_spin.value(), strum=self.strum_spin.value(),
-            space_is_separator=self.space_check.isChecked(), extras=self.song_extras())
+            space_is_separator=self.space_check.isChecked(), extras=extras)
 
     def _snapshot_history(self, path: Path) -> None:
         """Keep the file's current bytes in ``.history`` before it is overwritten."""
@@ -1487,6 +1790,15 @@ class MainWindow(Phase3Mixin, QMainWindow):
             self._tab_saved_swing[self._tab_index] = self.swing_spin.value()
         self._tab_tempo[self._tab_index] = self._tempo_state()
         self._tab_saved_tempo[self._tab_index] = self._tempo_state()
+        if hasattr(self, "song_link_edit"):
+            self._tab_source[self._tab_index] = self.song_link_edit.text()
+            self._tab_saved_source[self._tab_index] = self._source_from_ui()
+        if hasattr(self, "length_edit"):
+            self._tab_length[self._tab_index] = self.length_edit.text()
+            self._tab_saved_length[self._tab_index] = self._length_from_ui()
+        if hasattr(self, "song_note"):
+            self._tab_note[self._tab_index] = self._comment_from_ui()
+            self._tab_saved_note[self._tab_index] = self._comment_from_ui()
         self._remember_tab_file()
         self._remember_marks(self.editor.toPlainText())
 
@@ -1504,8 +1816,26 @@ class MainWindow(Phase3Mixin, QMainWindow):
         states = self._mark_texts.get(getattr(self, "_tab_index", 0), {})
         return states.get(text)
 
+    def _tab_source_value(self, index: int) -> str:
+        """The link this tab would save (the live box on the active tab)."""
+        if index == self._tab_index and hasattr(self, "song_link_edit"):
+            return self._source_from_ui()
+        return self._safe_source(self._tab_source.get(index, ""))
+
+    def _tab_length_value(self, index: int) -> str:
+        """The Match length this tab would save (the live box on the active tab)."""
+        if index == self._tab_index and hasattr(self, "length_edit"):
+            return self._length_from_ui()
+        return self._valid_length(self._tab_length.get(index, ""))
+
+    def _tab_note_value(self, index: int) -> str:
+        """The note this tab would save (the live box on the active tab)."""
+        if index == self._tab_index and hasattr(self, "song_note"):
+            return self._comment_from_ui()
+        return self._tab_note.get(index, "")[:storage.MAX_NOTE]
+
     def _tab_is_dirty(self, index: int) -> bool:
-        """True when this tab's text, reading or marks differ from its saved state."""
+        """True when this tab's text, reading, timing or saved fields differ from its save."""
         ed = self.editors[index]
         text = ed.toPlainText()
         if not text.strip() or is_placeholder(text):
@@ -1519,6 +1849,12 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return True
         saved_tempo = self._tab_saved_tempo.get(index)
         if saved_tempo is not None and self._tab_tempo.get(index) != saved_tempo:
+            return True
+        if self._tab_saved_source.get(index, "") != self._tab_source_value(index):
+            return True
+        if self._tab_saved_length.get(index, "") != self._tab_length_value(index):
+            return True
+        if self._tab_saved_note.get(index, "") != self._tab_note_value(index):
             return True
         return (mark_mod.encode(self._tab_marks.get(index, ()))
                 != self._tab_saved_marks.get(index, ""))
@@ -1578,6 +1914,18 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self.song_name.setText("New Track")
         self.current_song.setText("No File Loaded")
         self.category_combo.setEditText(cat.DEFAULT_CATEGORY)
+        if hasattr(self, "song_link_edit"):
+            self.song_link_edit.clear()
+            self.length_edit.clear()
+        if hasattr(self, "song_note"):
+            self.song_note.clear()
+        self._tab_source[self._tab_index] = ""
+        self._tab_length[self._tab_index] = ""
+        self._tab_note[self._tab_index] = ""
+        self._tab_saved_source[self._tab_index] = ""
+        self._tab_saved_length[self._tab_index] = ""
+        self._tab_saved_note[self._tab_index] = ""
+        self._clear_timing_undo()
         self._marks = []
         self._saved_marks = ""
         self._tab_saved_marks[self._tab_index] = ""
@@ -1743,7 +2091,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         menu.exec(QCursor.pos())
         menu.deleteLater()
 
-    def _import_clipboard(self) -> bool:
+    def _import_clipboard(self, site_copy: bool = False) -> bool:
+        """Load the clipboard as a song; ``site_copy`` marks the Play card's Paste button."""
         text = QApplication.clipboard().text()
         if not text.strip():
             self._set_diag("The clipboard is empty.")
@@ -1752,8 +2101,19 @@ class MainWindow(Phase3Mixin, QMainWindow):
             return False
         song = song_export.song_from_sheet_text(text)
         self._load_song_data(song, "Pasted sheet")
-        self._on_paste(True)                  # reads a site copy's spaces the way it was written
+        self._on_paste(True, site_copy=site_copy)
         self._set_diag(f"Pasted {len(song.sheet)} characters - press Save to keep it")
+        return True
+
+    def _paste_sheet(self) -> bool:
+        """The Play card's Paste button: a SheetMusicGo copy always reads spaces as separators."""
+        return self._import_clipboard(site_copy=True)
+
+    def _browse_sheets(self) -> bool:
+        """Open the Roblox piano sheet library in the default browser."""
+        if not self._open_url(version.SHEET_SITE_URL, "Browse sheets"):
+            return False
+        self._set_diag("Opening SheetMusicGo. Press Copy on a song, then click Paste.")
         return True
 
     def _export_songs(self, names: list[str], kind: str = song_export.PACK) -> Path | None:
@@ -1887,7 +2247,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         """Render every note the run will use before Preview starts.
 
         Rendering a cold note takes 60-130 ms; doing that inside the engine would
-        delay the next step and break the tempo of the first play.
+        delay the next step and break the tempo of the first play.  This is the
+        synchronous fallback for mixers without the gentle background warmer.
         """
         if not keys or self._switch is None or not getattr(self._switch, "use_preview", False):
             return
@@ -1898,6 +2259,98 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 warm(keys)
             finally:
                 QApplication.restoreOverrideCursor()
+
+    def _refresh_preview_sound_status(self) -> None:
+        update = getattr(self, "update_preview_sound_status", None)
+        if callable(update):
+            update()
+
+    def _start_preview_run(self, keys: str, start) -> None:
+        """Start a Preview run now, or when its missing Retro notes are ready.
+
+        The window stays live while a background worker builds the notes, then
+        the saved ``start`` callback opens the run.
+        """
+        if not keys or self._switch is None or not getattr(self._switch, "use_preview", False):
+            start()
+            return
+        mixer = getattr(getattr(self, "_audio", None), "mixer", None)
+        missing = getattr(mixer, "missing_keys", None)
+        warmer = getattr(mixer, "warm_keys_async", None)
+        todo = None
+        if callable(missing) and callable(warmer):
+            try:
+                todo = missing(keys)
+            except Exception:
+                todo = None
+        if todo is None:
+            self._warm_preview(keys)              # fake or older mixer: old path
+            start()
+            return
+        if not todo:
+            start()
+            return
+        self.cancel_pending_start()
+        try:
+            warmer(keys)
+        except Exception:
+            self._set_diag("Could not prepare the piano sound. Nothing was started.")
+            return
+        self._pending_start = start
+        self._pending_keys = keys
+        self._pending_start_timer.start()
+        self._set_diag("Preparing the piano sound...")
+        self._refresh_preview_sound_status()
+
+    def cancel_pending_start(self) -> bool:
+        """Forget a Preview run that is still waiting for its notes."""
+        had = self._pending_start is not None
+        timer = getattr(self, "_pending_start_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._pending_start = None
+        self._pending_keys = ""
+        if had:
+            self._refresh_preview_sound_status()
+        return had
+
+    def _poll_pending_start(self) -> None:
+        """Open the waiting Preview run as soon as every key is ready."""
+        action = self._pending_start
+        if action is None:
+            self._pending_start_timer.stop()
+            return
+        keys = self._pending_keys
+        if (self._engine.state != STOPPED or self.count_in_pending()
+                or getattr(self, "_sound_waiting", False)
+                or self._switch is None or not getattr(self._switch, "use_preview", False)):
+            self.cancel_pending_start()
+            return
+        mixer = getattr(getattr(self, "_audio", None), "mixer", None)
+        missing = getattr(mixer, "missing_keys", None)
+        if callable(missing):
+            try:
+                if missing(keys):
+                    return
+            except Exception:
+                self.cancel_pending_start()
+                self._set_diag("Could not prepare the piano sound. Nothing was started.")
+                return
+        ready = getattr(self, "preview_ready", None)
+        if callable(ready):
+            try:
+                if not ready():
+                    self.cancel_pending_start()
+                    return
+            except Exception:
+                self.cancel_pending_start()
+                self._set_diag("Could not start the run.")
+                return
+        self.cancel_pending_start()
+        try:
+            action()
+        except Exception as exc:
+            self._set_diag(f"Could not start the run: {exc}")
 
     def copy_diagnostics(self) -> str:
         """Put the diagnostics (version, data folder, last crash ...) on the clipboard."""
@@ -2028,8 +2481,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         return (f"{version.version_text()}\n\nData folder: {self._folder}\n"
                 + (f"{reason}\n" if reason else "")
                 + f"\nUpdates: {version.RELEASES_URL}\n"
-                "No telemetry, no network on startup. Check for updates only opens the "
-                "Releases page.")
+                "No telemetry, no network on startup. Check for updates and Browse open a page "
+                "only when you click them.")
 
     def show_migration_notice(self, report: paths.MigrationReport | None = None,
                               demos: int = 0) -> bool:
@@ -2050,12 +2503,28 @@ class MainWindow(Phase3Mixin, QMainWindow):
         return True
 
     def _check_admin_hint(self) -> bool:
-        """If the game is elevated and we are not, say so (never elevate automatically)."""
-        hint = focus_guard.elevated_hint(focus_guard.is_process_elevated(),
-                                         focus_guard.foreground_is_elevated())
+        """If the picked game (or the front window) is elevated, say so.
+
+        A game is usually behind this window when Play is clicked, so checking
+        only the foreground looked at this app and missed the game. The picked
+        title is checked first; the foreground is the fallback when that window
+        is not found. The app never elevates itself.
+        """
+        app_elevated = focus_guard.is_process_elevated()
+        edit = getattr(self, "focus_target", None)
+        target = edit.text().strip() if edit is not None else ""
+        game_elevated = focus_guard.elevated_for_title(target) if target else None
+        if game_elevated is None:
+            game_elevated = focus_guard.foreground_is_elevated()
+        hint = focus_guard.elevated_hint(app_elevated, game_elevated)
         if hint:
+            self._admin_hint = hint
             self._set_diag(hint)
             return False
+        if self._admin_hint:                  # the old warning is no longer true
+            if self._diag_text == self._admin_hint:
+                self._set_diag("Keys can reach the picked game.")
+            self._admin_hint = ""
         return True
 
     def _load_selected(self) -> None:
@@ -2092,6 +2561,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
 
     def _apply_song_settings(self, song: storage.SongData) -> None:
         """Restore tempo (never lose it) and, for new-format files, the saved extras."""
+        self._match_target = None                     # a loaded song is not the previous length match
         on = bool(song.space_is_separator)               # a file without the key was made with rests
         self._silent(self.space_check, lambda: self.space_check.setChecked(on))
         self.editor.set_space_is_separator(on)          # each tab keeps its own reading
@@ -2116,6 +2586,19 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if song.strum is not None:
             self.strum_spin.setValue(song.strum)
         self.apply_song_extras(song)
+        source = self._safe_source(song.extras.get(storage.SOURCE_KEY, ""))
+        length = self._valid_length(song.extras.get(storage.LENGTH_KEY, ""))
+        if hasattr(self, "song_link_edit"):
+            self.song_link_edit.setText(source)
+        self.length_edit.setText(length)
+        note = str(song.extras.get(storage.NOTE_KEY, "") or "").strip()[:storage.MAX_NOTE]
+        if hasattr(self, "song_note"):
+            self._silent(self.song_note, lambda: self.song_note.setText(note))
+        self._tab_source[self._tab_index] = source
+        self._tab_length[self._tab_index] = length
+        self._tab_note[self._tab_index] = note
+        self._tab_saved_note[self._tab_index] = note
+        self._clear_timing_undo()
 
     def _rename_song(self, name: str) -> None:
         new, ok = QInputDialog.getText(self, "Rename song", f"New name for '{name}':", text=name)
@@ -2139,6 +2622,9 @@ class MainWindow(Phase3Mixin, QMainWindow):
         self._lib_state.rename(name, stem)
         self._lib_state.save()
         self.queue_panel.rename_name(name, stem)
+        practice_page = getattr(self, "practice_page", None)
+        if practice_page is not None:
+            practice_page.rename_record(name, stem)
         if self._loaded_filename == src.name:
             self._loaded_filename = dst.name
             self._remember_tab_file()
@@ -2162,6 +2648,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if QMessageBox.question(self, "Delete File", text) != QMessageBox.StandardButton.Yes:
             return
         failed: list[str] = []
+        practice_page = getattr(self, "practice_page", None)
         for name in names:
             path = storage.song_path(self._folder, name)
             try:
@@ -2174,6 +2661,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
                 self._remember_tab_file()
             self._lib_state.remove(name)
             self.queue_panel.remove_name(name)
+            if practice_page is not None:
+                practice_page.forget_record(name)
         self._lib_state.save()
         self._refresh_tree()
         if failed:
@@ -2529,6 +3018,8 @@ class MainWindow(Phase3Mixin, QMainWindow):
         """Play from the cursor, play the selection, or loop the selection until Stop."""
         if self._engine.state != STOPPED or self.count_in_pending():
             return
+        if self._waiting_for_keys():
+            return
         if is_placeholder(self.editor.toPlainText()):
             self._set_diag("Canceled Run. Active Sheet Block Empty.")
             return
@@ -2565,10 +3056,14 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not self.preview_ready():
             return
         title = (self.song_name.text().strip() or "Untitled") + suffix
-        self._warm_plan(plan)
-        self._play_editor, self._play_offset = ed, start
-        self._play_mode = mode
-        self._engine.start([Job(title, part, st, from_editor=True)], repeat)
+        keys = "".join(step.keys for step in plan.steps)
+
+        def begin() -> None:
+            self._play_editor, self._play_offset = ed, start
+            self._play_mode = mode
+            self._engine.start([Job(title, part, st, from_editor=True)], repeat)
+
+        self._start_preview_run(keys, begin)
 
     # ------------------------------------------------------------- navigation
 
@@ -2577,14 +3072,94 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if practice is not None and index != 1:
             practice.stop()                     # a lesson belongs to its page, not to a hidden tab
         self.stack.setCurrentIndex(index)
-        if index == 2:
-            self.library_panel.rebuild()
         self.page_title.setText(PAGES[index][0])
         self.page_hint.setText(PAGE_HINTS[index])
 
     def show_page(self, index: int) -> None:
         """Switch the sidebar and the page stack to page ``index``."""
         self.sidebar.set_current(index)
+
+    # ------------------------------------------------------------- palette (Ctrl+K)
+
+    def _palette_specs(self) -> list[tuple[str, str, str, Callable[[], None]]]:
+        """The one table of palette ids, labels, hints and callbacks."""
+        preview = "Turn Preview off" if self.preview_check.isChecked() else "Turn Preview on"
+        return [
+            ("play", "Play the sheet", "Start the active sheet (F4)", self.play),
+            ("stop", "Stop", "Stop playback and release every key (F5)", self.stop),
+            ("pause", "Pause / resume", "Pause or continue the run (F3)", self.toggle_pause),
+            ("preview", preview, "Preview through the speakers; no key is sent",
+             self.toggle_preview),
+            ("hud", "Show / hide the HUD", "The always-on-top overlay (F7)", self.toggle_hud),
+            ("theme", "Next theme", f"Switch to the next of {len(self._registry)} themes",
+             self.cycle_theme),
+            ("fullscreen", "Full screen", "Use the whole screen (F11)", self.toggle_fullscreen),
+            ("new", "New song", "Clear the editor and start again", self._new_song),
+            ("save", "Save the song", "Save the loaded song, or name it first", self._save),
+            ("open", "Open a song", "Open a .txt, project, pack or MIDI file", self._open_dialog),
+            ("import_midi", "Import MIDI", "Turn a .mid file into a sheet", self._import_midi),
+            ("practice", "Practice the active sheet", "Nothing is sent to the game",
+             self.practice_current_sheet),
+            ("folder", "Open songs folder", str(self._folder), self.open_data_folder),
+            ("backup", "Back up the library", "Copy every song into Backup_Archive",
+             self._backup),
+            ("random", "Load a random song", "Load a random song from the Library",
+             self.play_random_song),
+            ("mini", "Mini player", "Switch to the small always-on-top window",
+             lambda: self.set_layout_mode("mini")),
+        ]
+
+    def _palette_actions(self) -> list[tuple[str, str, str]]:
+        """The commands (id, label, hint) the Ctrl+K palette offers."""
+        return [(key, label, hint) for key, label, hint, _run in self._palette_specs()]
+
+    def open_command_palette(self) -> None:
+        """Ctrl+K: search pages, actions and every Library song."""
+        commands = command_palette.build_commands(
+            self._library.names(), self._palette_actions(), [name for name, _icon in PAGES])
+        if self._palette is not None:
+            self._palette.close()
+        palette = command_palette.CommandPalette(commands, self)
+        palette.chosen.connect(self._run_palette_command)
+        palette.finished.connect(self._palette_closed)
+        self._palette = palette
+        palette.show()
+        palette.raise_()
+        palette.activateWindow()
+
+    def _palette_closed(self, _result: int = 0) -> None:
+        palette = self._palette
+        self._palette = None
+        if palette is not None:
+            palette.deleteLater()
+
+    def _run_palette_command(self, command) -> None:
+        """Run the row picked in the palette."""
+        if command.kind == "song":
+            if self._confirm_discard("load another song"):
+                self._load_name(command.value)
+            return
+        if command.kind == "page":
+            try:
+                self.show_page(int(command.value))
+            except (TypeError, ValueError):
+                pass
+            return
+        for key, _label, _hint, run in self._palette_specs():
+            if key == command.value:
+                run()
+                return
+
+    def play_random_song(self) -> None:
+        """Palette: load one Library song at random (an easy surprise set)."""
+        names = self._library.names()
+        if not names:
+            self._set_diag("The Library is empty. Add songs on the Library page first.")
+            return
+        name = random.choice(names)
+        if self._confirm_discard("load another song"):
+            self._set_diag(f"Random pick: {name}")
+            self._load_name(name)
 
     def practice_library_names(self) -> list[str]:
         """Every song in the Library, sorted for the Practice picker."""
@@ -3045,9 +3620,36 @@ class MainWindow(Phase3Mixin, QMainWindow):
             set_window_topmost(self, True)
         self._apply_title_bar()
 
+    def _local_action(self, event) -> str:
+        """The action a window-local F-key means (the global hotkey may be unavailable)."""
+        key = event.key()
+        if not (Qt.Key.Key_F1 <= key <= Qt.Key.Key_F24):
+            return ""
+        vk = hotkey_ui.VK_F1 + (key - Qt.Key.Key_F1)
+        mods = 0
+        mask = event.modifiers()
+        if mask & Qt.KeyboardModifier.ControlModifier:
+            mods |= hotkey_ui.MOD_CONTROL
+        if mask & Qt.KeyboardModifier.AltModifier:
+            mods |= hotkey_ui.MOD_ALT
+        if mask & Qt.KeyboardModifier.ShiftModifier:
+            mods |= hotkey_ui.MOD_SHIFT
+        for action, text in getattr(self, "_hotkey_bindings", {}).items():
+            if hotkey_ui.parse_binding(text) == (mods, vk):
+                return action
+        return ""
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt's own name
         if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
             self.leave_fullscreen()
+            event.accept()
+            return
+        # A global hotkey swallows its key before this window sees it.  When
+        # another program owns F2 (or hotkeys are suspended), the same key still
+        # works while this window has the focus, and the palette can always run.
+        action = "" if event.isAutoRepeat() else self._local_action(event)
+        if action:
+            self.on_hotkey(action)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -3066,6 +3668,7 @@ class MainWindow(Phase3Mixin, QMainWindow):
         if not self._confirm_discard("close"):
             event.ignore()
             return
+        self.cancel_pending_start()
         self._engine.stop()
         safety.release_all("window close")
         self._engine.join(1.0)

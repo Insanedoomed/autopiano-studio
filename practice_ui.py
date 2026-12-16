@@ -8,9 +8,13 @@ this window - no key is ever sent to a game here.
 
 from __future__ import annotations
 
+import json
 import threading
 
 import focus_guard
+import paths
+import piano_sound
+import practice_records
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import QColor, QFontMetrics, QKeyEvent, QPainter, QPen, QTextCursor
@@ -18,16 +22,19 @@ from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, 
                                QPlainTextEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from containers import Card
-from engine import CHROMATIC, WHITE_KEYS
+from engine import CHROMATIC, STOPPED, WHITE_KEYS
 from paintutil import draw_focus_ring, qc
 from practice import PracticeSession, is_piano_key, key_name, note_name
 from practice_global import GlobalKeyWatcher
 from practice_hud import PracticeOverlay
 from style import manager
 from themes import mix
-from widgets import AccentSlider, Button, SettingRow, Spin, Stat, field
+from widgets import AccentSlider, Button, Combo, SettingRow, Spin, Stat, field
 
 _WHITE = frozenset(WHITE_KEYS)
+
+#: One wording for the in-game rule: the game plays the keys, not the app.
+_QUIET_IN_GAME = "Keys you press in the game stay silent here, because the game plays them."
 
 
 def _readable_ink(fill: QColor) -> QColor:
@@ -537,8 +544,10 @@ class PracticePage(QWidget):
         self._running = False
         self._sheet_total = 0
         self._title = ""
+        self._records = practice_records.load(self._win._folder)
         self._loading = False
         self._overlay: PracticeOverlay | None = None
+        self._game_active = False
         self._global = GlobalKeyWatcher()
         self._foreground_title = focus_guard.foreground_title
         self._overlay_timer = QTimer(self)
@@ -556,6 +565,7 @@ class PracticePage(QWidget):
         self._sheet_timer.timeout.connect(self._analyse_sheet)
         self.sheet_edit.textChanged.connect(self._on_sheet_changed)
         self._refresh_idle()
+        self._refresh_record()
 
     # ---- construction -------------------------------------------------------
 
@@ -575,6 +585,7 @@ class PracticePage(QWidget):
         right = QVBoxLayout()
         manager.spaced(right, 0, 2)
         right.addWidget(self._build_progress_card(), 0)
+        right.addWidget(self._build_records_card(), 0)
         right.addWidget(self._build_range_card(), 0)
         right.addWidget(self._build_aids_card(), 0)
         right.addStretch(1)
@@ -659,6 +670,10 @@ class PracticePage(QWidget):
         self.keyboard = PianoKeyboard()
         self.keyboard.keyPressed.connect(self._on_key)
         card.add(self.keyboard)
+        self.play_hint = QLabel("Click any key on the piano to play and hear it.")
+        self.play_hint.setObjectName("hint")
+        self.play_hint.setWordWrap(True)
+        card.add(self.play_hint)
         self.state_label = QLabel("")
         self.state_label.setObjectName("hint")
         self.state_label.setWordWrap(True)
@@ -725,6 +740,19 @@ class PracticePage(QWidget):
         card.add(self.progress_label)
         return card
 
+    def _build_records_card(self) -> Card:
+        """The best finished pass for the Library song that is loaded."""
+        card = Card("Practice records", icon="star")
+        self.record_label = QLabel("Load a song from the Library to keep its best score.")
+        self.record_label.setObjectName("hint")
+        self.record_label.setWordWrap(True)
+        card.add(self.record_label)
+        self.record_clear_btn = Button("Clear record", "trash", variant="ghost")
+        self.record_clear_btn.setToolTip("Forget this song's best score; the sheet is not changed")
+        self.record_clear_btn.clicked.connect(self.clear_record)
+        card.add(self.record_clear_btn)
+        return card
+
     def _build_range_card(self) -> Card:
         card = Card("Range", icon="repeat")
         row = QHBoxLayout()
@@ -756,7 +784,7 @@ class PracticePage(QWidget):
         self.volume_slider = AccentSlider()
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setValue(70)
-        self.volume_slider.setToolTip("Practice sound level; Studio uses the same setting")
+        self.volume_slider.setToolTip("Practice sound level; Retro uses the same setting")
         volume_row.addWidget(self.volume_slider, 1)
         self.volume_label = QLabel("70%")
         self.volume_label.setObjectName("hint")
@@ -776,11 +804,64 @@ class PracticePage(QWidget):
         self.volume_slider.valueChanged.connect(self._on_practice_volume)
         self._volume_source = None
         self._audio_error = ""
-        self.keys_hint = QLabel("Every key sounds, right or wrong. A wrong key is softer. "
-                                "Volume 0 is silent.")
+        self.keys_hint = QLabel("Every key you press in the app sounds, right or wrong; a wrong "
+                                f"key is softer. {_QUIET_IN_GAME} Volume 0 is silent.")
         self.keys_hint.setObjectName("hint")
         self.keys_hint.setWordWrap(True)
         card.add(self.keys_hint)
+        sound_row = QHBoxLayout()
+        manager.spaced(sound_row, 0, 1)
+        sound_cap = QLabel("Piano sound")
+        sound_cap.setObjectName("hint")
+        sound_row.addWidget(sound_cap)
+        self.sound_combo = Combo()
+        self.sound_combo.setToolTip("Pick a key folder (a soundfont); Retro plays the "
+                                    "built-in sound")
+        self.sound_combo.setMinimumWidth(manager.metrics.px(84))
+        self.sound_combo.setMaximumWidth(manager.metrics.px(190))
+        self.sound_combo.setVisible(False)
+        self.sound_combo.currentIndexChanged.connect(self._on_sound_choice)
+        sound_row.addWidget(self.sound_combo)
+        self.sound_label = QLabel("Retro")
+        self.sound_label.setObjectName("hint")
+        self.sound_label.setWordWrap(True)
+        sound_row.addWidget(self.sound_label, 1)
+        card.add(sound_row)
+        sound_buttons = QHBoxLayout()
+        manager.spaced(sound_buttons, 0, 1)
+        self.sound_folder_btn = Button("Folder", variant="secondary", size="sm")
+        self.sound_folder_btn.setToolTip("Open the folder where your key samples or piano file go")
+        self.sound_folder_btn.clicked.connect(self._open_sound_folder)
+        self.sound_reload_btn = Button("Reload", "refresh", variant="secondary", size="sm")
+        self.sound_reload_btn.setToolTip("Read the sound folder again: use its recorded keys or "
+                                         "copy its piano tone")
+        self.sound_reload_btn.clicked.connect(self._reload_piano_sound)
+        self.sound_default_btn = Button("Use Retro", variant="ghost", size="sm")
+        self.sound_default_btn.setToolTip("Use the built-in piano; this choice is saved for the "
+                                          "next start")
+        self.sound_default_btn.clicked.connect(self._use_studio_sound)
+        for button in (self.sound_folder_btn, self.sound_reload_btn, self.sound_default_btn):
+            sound_buttons.addWidget(button)
+        sound_buttons.addStretch(1)
+        card.add(sound_buttons)
+        self.sound_hint = QLabel("")
+        self.sound_hint.setObjectName("hint")
+        self.sound_hint.setWordWrap(True)
+        card.add(self.sound_hint)
+        self._sound_reader = None
+        self._sound_token = 0
+        self._sound_loader = None
+        self._sound_combo_busy = True
+        self._sound_sets = []
+        self._known_sounds = self._load_known_sounds()
+        piano_sound.changed_signal().connect(self._on_sound_name_changed)
+        _path, self._sound_profile = piano_sound.current()
+        loader = piano_sound.active_loader()
+        if loader is not None:
+            self._attach_loader(loader)
+        self._rebuild_sound_menu()
+        self._remember_sound_sets()
+        self._refresh_sound()
         self.auto_row = SettingRow("Listen to each step")
         self.auto_row.setToolTip("Hear the next step when it appears")
         self.auto_check = self.auto_row.toggle
@@ -869,7 +950,8 @@ class PracticePage(QWidget):
         target = self.game_target()
         if target:
             self.game_row.hint.setText(
-                f"Reads keys only while a window titled '{target}' has the focus. Nothing is sent.")
+                f"Reads keys only while a window titled '{target}' has the focus. Nothing is "
+                f"sent. {_QUIET_IN_GAME}")
         else:
             self.game_row.hint.setText(
                 "Pick the game window first; then the keys you press there show here. Nothing is sent.")
@@ -887,7 +969,8 @@ class PracticePage(QWidget):
         self._refresh_game_target()
         if self._running and self.game_check.isChecked() and self.game_target():
             self._start_game_mode()
-            self._set_state(f"Practice HUD follows '{self.game_target()}'. Nothing is sent.")
+            self._set_state(f"Practice HUD follows '{self.game_target()}'. Nothing is sent. "
+                            f"{_QUIET_IN_GAME}")
         self._return_keyboard_focus()
 
     def _toggle_game_hud(self, on: bool) -> None:
@@ -909,6 +992,7 @@ class PracticePage(QWidget):
             return
         if on:
             self._start_game_mode()
+            self._set_state(f"Practice HUD on. {_QUIET_IN_GAME}")
         else:
             self._end_game_mode()
         self._return_keyboard_focus()
@@ -937,9 +1021,11 @@ class PracticePage(QWidget):
         self._sync_overlay()
         self._global.reset()
         self._overlay_timer.start()
+        self._game_active = True
 
     def _end_game_mode(self) -> None:
         self._overlay_timer.stop()
+        self._game_active = False
         self._global.reset()
         if self._overlay is not None:
             self._overlay.set_edit_mode(False)
@@ -957,7 +1043,7 @@ class PracticePage(QWidget):
         if not focus_guard.title_matches(target, self._foreground_title()):
             return                           # another app has the focus: do not score its keys
         for key in self._global.poll():
-            self._on_key(key)
+            self._on_key(key, from_game=True)
 
     def _sync_overlay(self) -> None:
         """Put the remaining keys and the score on the game overlay."""
@@ -1001,6 +1087,7 @@ class PracticePage(QWidget):
     def load_sheet(self, text: str, title: str = "") -> None:
         """Put a sheet in the editor (the analysis runs on the usual short delay)."""
         self._title = str(title or "")
+        self._refresh_record()
         self.source_label.setText(f"Library: {self._title}" if self._title
                                   else "Pasted sheet. Press Start practice when you are ready.")
         self._loading = True
@@ -1034,6 +1121,7 @@ class PracticePage(QWidget):
             self._end_game_mode()
         if not self._loading:                   # a person edited or cleared the loaded song
             self._title = ""
+            self._refresh_record()
             self.source_label.setText(
                 "Pasted sheet. Press Start practice when you are ready."
                 if self.sheet_edit.toPlainText().strip()
@@ -1101,6 +1189,7 @@ class PracticePage(QWidget):
         if self.game_check.isChecked():
             if self.game_target():
                 self._start_game_mode()
+                self._set_state(f"Practice HUD follows the game. {_QUIET_IN_GAME}")
             else:
                 game_note = "Practice is ready. Press Game to pick the game window for the HUD."
                 self._set_state(f"{game_note} {warning}" if warning else game_note)
@@ -1157,13 +1246,21 @@ class PracticePage(QWidget):
                             or "No audio output; use the lit keys and the note names instead.")
             self.keyboard.setFocus(Qt.FocusReason.OtherFocusReason)
             return
-        for key in step.keys:
+        for position, key in enumerate(step.keys):
             if is_piano_key(key):
-                mixer.note_on(key, 1.1, 0.9)
+                # The lead note is loud (H); the rest of a chord is soft (L).
+                self._play_key(key, gain=0.9, hold=1.1,
+                               velocity=1.0 if position == 0 else 0.7)
         self._set_state(f"Listen: {step.note_text}. Now play it yourself.")
         self.keyboard.setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def _on_key(self, key: str) -> None:
+    def _on_key(self, key: str, *, from_game: bool = False) -> None:
+        """Score a key; a key read from the game is not played again by the app.
+
+        The game already plays every note you press there, so sounding it here
+        too doubled each note. Keys pressed or clicked in this window still
+        sound, and Listen still plays a step on purpose.
+        """
         self.pressed_cap.press(key)
         self.keyboard.press(key)
         if not self._running:
@@ -1173,7 +1270,8 @@ class PracticePage(QWidget):
         if result.ignored:
             return
         if result.wrong:
-            self._play_key(key, gain=0.7, hold=0.7)
+            if not from_game:
+                self._play_key(key, gain=0.7, hold=0.7, velocity=0.3)
             self.keyboard.flash_wrong(key)
             self._flash_overlay("danger")
             step = self._session.current
@@ -1183,10 +1281,15 @@ class PracticePage(QWidget):
             self._sync_overlay()
             return
         if result.repeated:
-            self._play_key(key, gain=0.6, hold=0.6)
+            if not from_game:
+                self._play_key(key, gain=0.6, hold=0.6, velocity=0.3)
             self._set_state(f"{note_name(key)} is already down. Press the other lit keys.")
             return
-        self._play_key(key)
+        if not from_game:
+            step = self._session.current
+            lead = step is not None and bool(step.keys) and key == step.keys[0]
+            # A chord's lead key is loud (H); its other keys are soft (L).
+            self._play_key(key, velocity=1.0 if lead else 0.7)
         self._flash_overlay("ok")
         if result.completed:
             if self._session.finished:
@@ -1208,7 +1311,9 @@ class PracticePage(QWidget):
             self._sync_overlay()
 
     def _listen_if_running(self) -> None:
-        if self._running:
+        # The automatic aid is off in game mode: there the game is the only sound,
+        # and the Listen button still plays a step when the learner asks for it.
+        if self._running and not self._game_active:
             self.listen()
 
     def _free_play(self, key: str) -> None:
@@ -1227,8 +1332,494 @@ class PracticePage(QWidget):
         else:
             self._set_state(f"{name}. Free play: every key sounds. Paste a sheet to start a lesson.")
 
+    # ---- the piano's tone --------------------------------------------------
+
+    _SOUND_TIP = ("Put a folder of key samples (for example A4vH.flac), a SoundFont file "
+                  "(.sf2), an SFZ file (.sfz) or one piano recording in the sound folder, "
+                  "then click Reload. Each key then plays the nearest recorded key; a "
+                  "SoundFont or SFZ file uses its piano samples; one recording gives its "
+                  "tone to the whole piano.")
+    _FORMATS = "MP3, WAV, OGG, FLAC, M4A, AAC, OPUS, a SoundFont (SF2) or an SFZ file"
+
+    def _sound_mixer(self):
+        """The mixer the page speaks through, or ``None`` without audio."""
+        audio = getattr(self._win, "_audio", None)
+        return getattr(audio, "mixer", None) if audio is not None else None
+
+    def _sound_samples(self) -> int:
+        """How many keys already have a recorded sample."""
+        mixer = self._sound_mixer()
+        counter = getattr(mixer, "sample_count", None) if mixer is not None else None
+        return int(counter()) if callable(counter) else 0
+
+    def _sound_choice(self) -> str:
+        """The saved choice: ``studio``, a key folder's name, or empty for the best set."""
+        prefs = getattr(self._win, "_prefs", None)
+        if prefs is None:
+            return ""
+        try:
+            return str(prefs.text("sound/set", "") or "")
+        except Exception:
+            return ""
+
+    def _save_sound_choice(self, name: str) -> None:
+        """Remember the chosen sound for the next start."""
+        prefs = getattr(self._win, "_prefs", None)
+        if prefs is not None:
+            prefs.set_text("sound/set", name)
+
+    def _select_sound_choice(self, name: str) -> None:
+        """Show the active sound in the picker without starting it again."""
+        self._sound_combo_busy = True
+        try:
+            index = self.sound_combo.findData(name)
+            if index >= 0:
+                self.sound_combo.setCurrentIndex(index)
+        finally:
+            self._sound_combo_busy = False
+
+    def _rebuild_sound_menu(self, sets=None) -> None:
+        """List the old piano and every key folder (a soundfont) in the picker."""
+        self._sound_sets = piano_sound.find_sample_sets() if sets is None else list(sets)
+        self._sound_combo_busy = True
+        try:
+            self.sound_combo.clear()
+            self.sound_combo.addItem("Retro", piano_sound.STUDIO)
+            for found in self._sound_sets:
+                self.sound_combo.addItem(found.name, found.name)
+            index = self.sound_combo.findData(piano_sound.active_name())
+            self.sound_combo.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            self._sound_combo_busy = False
+        self.sound_combo.setVisible(bool(self._sound_sets))
+        self._refresh_sound()          # the label must match the saved sound at once
+
+    def _on_sound_choice(self, index: int) -> None:
+        """The user picked the old piano or another key folder."""
+        if self._sound_combo_busy or index < 0:
+            return
+        name = self.sound_combo.itemData(index)
+        if not isinstance(name, str):
+            return
+        self.choose_sound(name)
+
+    def choose_sound(self, name: str) -> None:
+        """Use a sound chosen on another page (the Preview card)."""
+        if not isinstance(name, str) or not name.strip():
+            return
+        name = name.strip()
+        if name == piano_sound.STUDIO:
+            self._use_studio_sound()
+            return
+        found = next((s for s in self._sound_sets if s.name == name), None)
+        if found is None:
+            sets = piano_sound.find_sample_sets()
+            self._rebuild_sound_menu(sets)
+            found = next((s for s in sets if s.name == name), None)
+        if found is not None:
+            self._start_samples(found)
+
+    def _on_sound_name_changed(self, name: str) -> None:
+        """The Preview card picked a sound: show the same one here."""
+        self._select_sound_choice(name)
+        if self._sound_mixer() is not None:
+            self._refresh_sound()
+
+    def _show_tone(self, message: str = "") -> None:
+        """Write the label from the tone this page applied (not from the file on disk)."""
+        if self._sound_profile is not None:
+            self.sound_label.setText(f'Matched to "{self._sound_profile.source}"')
+        else:
+            self.sound_label.setText("Retro")
+        self.sound_hint.setText(message)
+        self.sound_hint.setVisible(bool(message))
+
+    def _sound_hint_text(self, text: str) -> None:
+        self.sound_hint.setText(text)
+        self.sound_hint.setVisible(bool(text))
+
+    def _active_set(self):
+        """The set the picker shows as active, or ``None``."""
+        name = piano_sound.active_name()
+        for found in self._sound_sets:
+            if found.name == name:
+                return found
+        return None
+
+    def _using_label(self, count: int) -> str:
+        """The label for a working recorded-key bank (a SoundFont or SFZ keeps its name)."""
+        active = self._active_set()
+        if active is not None and active.soundfont:
+            return f"Using {active.name} ({count} of {piano_sound.KEY_COUNT} keys)"
+        return f"Using key samples ({count} of {piano_sound.KEY_COUNT} keys)"
+
+    def _tell_window(self, method: str) -> None:
+        """Call a window method when the page has one."""
+        fn = getattr(self._win, method, None)
+        if callable(fn):
+            try:
+                fn()
+            except RuntimeError:                     # the window is closing
+                pass
+
+    def _bad_soundfont_text(self) -> str:
+        """Name the newest broken SoundFont or SFZ file and say why it cannot be read."""
+        checker = getattr(piano_sound, "invalid_soundfont", None)
+        problem = checker() if callable(checker) else None
+        if problem is None:
+            return ""
+        name, label, reason = problem
+        return f'"{name}" could not be read as {label}. {reason}'
+
+    def _refresh_sound(self, message: str = "") -> None:
+        """Show the active tone and what the learner can do next."""
+        path, _cached = piano_sound.current()
+        count = self._sound_samples()
+        loader = self._sound_loader or piano_sound.active_loader()
+        if loader is not None and loader.running:
+            self.sound_label.setText(f"Loading key samples: {loader.done} of {loader.total}")
+            self._sound_hint_text(message or (
+                "The app reads every key first, then switches to the new sound in one "
+                "step."))
+            return
+        if count:
+            active = self._active_set()
+            self.sound_label.setText(self._using_label(count))
+            if active is not None and active.soundfont:
+                self._sound_hint_text(message or (
+                    f"Each piano key plays the matching sample from your "
+                    f"{active.soundfont_kind}. Use Retro to play the built-in sound instead."))
+            else:
+                self._sound_hint_text(message or (
+                    "Each piano key plays the matching sample from your folder. Use Retro "
+                    "to play the built-in sound instead."))
+            return
+        if self._sound_profile is not None:
+            self.sound_label.setText(f'Matched to "{self._sound_profile.source}"')
+            if path is not None and path.name != self._sound_profile.source:
+                text = message or f'Found "{path.name}". Click Reload to match that file instead.'
+            else:
+                text = message or ("Retro uses that tone. Use Retro to go back "
+                                   "to the built-in one.")
+        elif path is not None:
+            self.sound_label.setText("Retro")
+            text = message or f'Found "{path.name}". Click Reload to match its tone.'
+        else:
+            self.sound_label.setText("Retro")
+            others = piano_sound.other_files()
+            problem = self._bad_soundfont_text()
+            if others:
+                text = message or (f'"{others[0].name}" is not an audio file. Use {self._FORMATS}.')
+            elif problem:
+                text = message or problem
+            else:
+                text = message or self._SOUND_TIP
+        self._sound_hint_text(text)
+
+    def _open_sound_folder(self) -> None:
+        """Make the drop folder and show it in the file manager."""
+        piano_sound.ensure_folder()
+        if not paths.open_folder(piano_sound.folder()):
+            self._refresh_sound(f"Could not open {piano_sound.folder()}. "
+                                f"Put a piano file ({self._FORMATS}) in that folder.")
+            return
+        self._refresh_sound()
+
+    def _attach_loader(self, loader) -> None:
+        """Follow one sample loader (the app's, or one this page started)."""
+        if loader is self._sound_loader:
+            return
+        self._sound_loader = loader
+        loader.progress.connect(self._sample_progress)
+        loader.ready.connect(self._sample_ready)
+        loader.failed.connect(self._sample_failed)
+
+    def _stop_preview_run(self) -> None:
+        """Stop a Preview run before its keys are replaced (it must not play Retro)."""
+        self._tell_window("cancel_pending_start")
+        win = self._win
+        engine = getattr(win, "_engine", None)
+        if engine is None or getattr(engine, "state", STOPPED) == STOPPED:
+            return
+        stop = getattr(win, "stop", None)
+        if callable(stop):
+            stop()
+
+    def _start_samples(self, sample_set) -> None:
+        """Give every key the matching recorded key from the folder."""
+        mixer = self._sound_mixer()
+        if mixer is None:
+            self._refresh_sound("No audio output. Check the Windows sound device.")
+            return
+        self._stop_preview_run()
+        self._sound_token += 1                    # any tone read still running is stale now
+        self._save_sound_choice(sample_set.name)
+        piano_sound.set_active(sample_set.name)
+        self._select_sound_choice(sample_set.name)
+        self._mark_sounds_known()
+        self._tell_window("begin_sound_wait")
+        if self._sound_reader is not None:
+            self._sound_reader.cancel()
+            self._sound_reader = None
+        if self._sound_loader is not None:
+            self._sound_loader.cancel()
+            self._sound_loader = None
+        piano_sound.cancel_samples()
+        cached = piano_sound.load_sample_cache(mixer, sample_set)
+        if cached:
+            self._sample_ready(cached)             # instant: the keys were converted before
+            return
+        loader = piano_sound.SampleLoader(mixer, self)
+        self._attach_loader(loader)
+        self._sound_loading("Loading key samples...")
+        if not loader.start(sample_set):
+            self.sound_reload_btn.setEnabled(True)
+            self.sound_default_btn.setEnabled(True)
+            self._tell_window("end_sound_wait")
+
+    def _sound_loading(self, text: str) -> None:
+        """Show a load in progress and lock the buttons that start another sound."""
+        self.sound_label.setText(text)
+        self.sound_hint.setText("The app reads every key first, then switches to the new sound "
+                                "in one step. The first load can take a few seconds; later "
+                                "starts are quick.")
+        self.sound_hint.setVisible(True)
+        self.sound_reload_btn.setEnabled(False)
+        self.sound_default_btn.setEnabled(False)
+        self._refresh_preview_status()
+
+    def _sample_progress(self, done: int, total: int) -> None:
+        """Show how many keys have their sample already."""
+        self._sound_loading(f"Loading key samples: {done} of {total}")
+
+    def _sample_ready(self, count: int) -> None:
+        """Every key that could be read now plays its sample."""
+        self.sound_reload_btn.setEnabled(True)
+        self.sound_default_btn.setEnabled(True)
+        self._sound_profile = None
+        count = int(count)
+        self.sound_label.setText(self._using_label(count))
+        missing = piano_sound.KEY_COUNT - count
+        if missing > 0:
+            errors = getattr(self._sound_loader, "errors", None) or []
+            first = f' First: "{errors[0]}".' if errors else ""
+            self.sound_hint.setText(
+                f"{missing} key{'s' if missing != 1 else ''} use Retro because "
+                f"the files could not be read.{first} Retro is the built-in sound.")
+        else:
+            errors = getattr(self._sound_loader, "errors", None) or []
+            active = self._active_set()
+            if errors:
+                self.sound_hint.setText(
+                    f"61 keys use your samples. {len(errors)} soft key file"
+                    f"{'s' if len(errors) != 1 else ''} could not be read; those keys use the "
+                    f"loud recording for soft notes. First: \"{errors[0]}\".")
+            elif active is not None and active.soundfont:
+                self.sound_hint.setText(
+                    f"Each piano key plays the matching sample from your "
+                    f"{active.soundfont_kind}. Use Retro to play the built-in sound instead.")
+            else:
+                self.sound_hint.setText("Each piano key plays the matching sample from your "
+                                        "folder. Use Retro to play the built-in sound instead.")
+        self.sound_hint.setVisible(True)
+        self._refresh_preview_status()
+        self._tell_window("finish_sound_wait")
+
+    def _sample_failed(self, message: str) -> None:
+        """Keep the working tone and say why the key samples could not be used."""
+        self.sound_reload_btn.setEnabled(True)
+        self.sound_default_btn.setEnabled(True)
+        self._tell_window("end_sound_wait")
+        count = self._sound_samples()
+        if count:
+            self.sound_label.setText(self._using_label(count))
+            self.sound_hint.setText(f"{message} The remaining keys did not change.")
+        else:
+            # A dead folder must not be retried at every start: go back to the built-in
+            # piano and show the picker the truth. The next start is fast and safe.
+            self._save_sound_choice(piano_sound.STUDIO)
+            piano_sound.set_active(piano_sound.STUDIO)
+            self._select_sound_choice(piano_sound.STUDIO)
+            self._sound_profile = None
+            self._show_tone(f"{message} Using Retro (the built-in piano) instead. Pick another "
+                            f"key folder above, or fix the files and click Reload.")
+            self._refresh_preview_status(message)
+
+    def _refresh_preview_status(self, message: str = "") -> None:
+        """Show the same load progress or error on the Play page's Preview card."""
+        update = getattr(self._win, "update_preview_sound_status", None)
+        if callable(update):
+            update(message)
+
+    _KNOWN_SOUNDS_KEY = "sound/known-sets"
+
+    def _load_known_sounds(self) -> set[str] | None:
+        """The sound names saved by the last session (``None`` before the first save)."""
+        prefs = getattr(self._win, "_prefs", None)
+        if prefs is None:
+            return None
+        try:
+            names = json.loads(prefs.text(self._KNOWN_SOUNDS_KEY, "") or "null")
+        except Exception:
+            return None
+        if not isinstance(names, list):
+            return None
+        return {name for name in names if isinstance(name, str)}
+
+    def _remember_sound_sets(self) -> None:
+        """Save the sound names now in the folder, so a Reload after a restart sees new ones."""
+        prefs = getattr(self._win, "_prefs", None)
+        if prefs is None:
+            return
+        try:
+            prefs.set_text(self._KNOWN_SOUNDS_KEY,
+                           json.dumps(sorted(s.name for s in self._sound_sets)))
+        except Exception:
+            pass
+
+    def _mark_sounds_known(self) -> None:
+        """The listed sounds are known now, so only a later new file looks fresh."""
+        self._remember_sound_sets()
+        self._known_sounds = {s.name for s in self._sound_sets}
+
+    def _reload_piano_sound(self) -> None:
+        """Rescan the sound folder, pick up a new sound, then reload the saved choice."""
+        self._tell_window("cancel_pending_start")   # a waiting run must use the reloaded sound
+        old_names = {s.name for s in self._sound_sets}
+        known = getattr(self, "_known_sounds", None)
+        sets = piano_sound.find_sample_sets()
+        self._rebuild_sound_menu(sets)
+        saved = self._sound_choice()
+        if known is None:
+            # First Reload after this update: a SoundFont or SFZ file that was
+            # already waiting in the folder counts as new, so one Reload picks it up.
+            fresh = [s for s in sets if s.name not in old_names
+                     or (s.soundfont and s.name != saved)]
+        else:
+            fresh = [s for s in sets if s.name not in known]
+        self._mark_sounds_known()
+        if fresh:
+            self._start_samples(fresh[0])     # a new folder, SoundFont or SFZ loads at once
+            return
+        # A broken file must be named even when another (working) folder exists,
+        # or the picker would quietly keep the old sound and hide the reason.
+        problem = self._bad_soundfont_text()
+        if problem:
+            self._refresh_sound(problem)
+            return
+        picked = piano_sound.pick_sample_set(sets, saved or None)
+        if picked is not None:
+            self._start_samples(picked)
+            return
+        if saved == piano_sound.STUDIO:
+            self._refresh_sound("Retro is on. Pick a key folder above to use its "
+                                "samples.")
+            return
+        path, _cached = piano_sound.current()
+        if path is None:
+            piano_sound.ensure_folder()
+            others = piano_sound.other_files()
+            if others:
+                self._refresh_sound(f'"{others[0].name}" is not an audio file. Use {self._FORMATS}.')
+            else:
+                self._refresh_sound(f"No sound file yet. Put one in {piano_sound.folder()}, "
+                                    "then click Reload.")
+            return
+        if self._sound_mixer() is None:
+            self._refresh_sound("No audio output. Check the Windows sound device.")
+            return
+        if self._sound_reader is not None:
+            self._sound_reader.cancel()
+            self._sound_reader = None
+        self._tell_window("begin_sound_wait")
+        reader = piano_sound.SoundReader(self)
+        self._sound_token += 1
+        token = self._sound_token
+        # A result from an older load (or one cancelled by Retro) is ignored.
+        reader.ready.connect(lambda profile, t=token: self._sound_ready(profile, t))
+        reader.failed.connect(lambda text, t=token: self._sound_failed(text, t))
+        self._sound_reader = reader
+        self.sound_label.setText(f'Listening to "{path.name}"...')
+        self.sound_hint.setText("This can take a few seconds. The app finds the piano notes "
+                                "in the file and copies their tone.")
+        self.sound_hint.setVisible(True)
+        self.sound_reload_btn.setEnabled(False)
+        self.sound_default_btn.setEnabled(False)
+        if not reader.start(path):
+            self.sound_reload_btn.setEnabled(True)
+            self.sound_default_btn.setEnabled(True)
+
+    def _sound_ready(self, profile, token: int | None = None) -> None:
+        """Use the tone that was just learnt and keep it for the next launch."""
+        if token is not None and token != self._sound_token:
+            return
+        self._sound_reader = None
+        self.sound_reload_btn.setEnabled(True)
+        self.sound_default_btn.setEnabled(True)
+        mixer = self._sound_mixer()
+        if mixer is None:
+            self._tell_window("end_sound_wait")
+            self._refresh_sound("No audio output. Check the Windows sound device.")
+            return
+        # A new tone is rendered as keys are played; do not start a long warmup here.
+        piano_sound.apply(mixer, profile, warm=False)
+        piano_sound.save_cache(profile)
+        self._sound_profile = profile
+        self._show_tone("Retro now uses that tone. Retro goes back to the "
+                        "built-in one.")
+        self._tell_window("warm_retro_soon")
+        self._tell_window("finish_sound_wait")
+
+    def _sound_failed(self, message: str, token: int | None = None) -> None:
+        """Keep the working tone and say why the file could not be used."""
+        if token is not None and token != self._sound_token:
+            return
+        self._sound_reader = None
+        self.sound_reload_btn.setEnabled(True)
+        self.sound_default_btn.setEnabled(True)
+        self._tell_window("end_sound_wait")
+        self._show_tone(f"{message} The working piano tone did not change.")
+
+    def _use_studio_sound(self) -> None:
+        """Use the built-in piano and remember that choice for the next start."""
+        self._stop_preview_run()
+        self._tell_window("begin_sound_wait")
+        self._save_sound_choice(piano_sound.STUDIO)
+        piano_sound.set_active(piano_sound.STUDIO)
+        self._select_sound_choice(piano_sound.STUDIO)
+        self._mark_sounds_known()
+        self._sound_token += 1                    # any load still running is stale now
+        if self._sound_reader is not None:
+            self._sound_reader.cancel()
+            self._sound_reader = None
+        if self._sound_loader is not None:
+            self._sound_loader.cancel()
+        piano_sound.cancel_samples()
+        self._sound_loader = None
+        mixer = self._sound_mixer()
+        if mixer is not None:
+            clear = getattr(mixer, "clear_samples", None)
+            if callable(clear):
+                clear()
+            off = getattr(mixer, "all_off", None)
+            if callable(off):
+                off(30.0)
+            # Changing the tone must not start a slow full-bank render here.
+            piano_sound.apply(mixer, None, warm=False)
+        piano_sound.clear_cache()
+        self._sound_profile = None
+        self.sound_reload_btn.setEnabled(True)
+        self.sound_default_btn.setEnabled(True)
+        self._show_tone("Retro (the built-in piano) is back for this session.")
+        self._tell_window("warm_retro_soon")
+        self._tell_window("finish_sound_wait")
+
     def _test_sound(self) -> None:
         """Play a chord now; an explicit test raises a 0 Volume."""
+        if getattr(self._win, "_sound_waiting", False):
+            self._set_state("Sound changed. Wait a moment, then press Test sound again.")
+            self._return_keyboard_focus()
+            return
         try:
             mixer = self._ensure_audio()
             if mixer is None:
@@ -1238,7 +1829,7 @@ class PracticePage(QWidget):
             if raised:
                 self.volume_slider.setValue(70)
             for key in ("c", "e", "g"):
-                mixer.note_on(key, 0.6, 0.8)
+                mixer.note_on(key, 0.6, 0.9)
             if raised:
                 self._set_state("Test chord played. Volume was 0, so it is 70% now.")
             else:
@@ -1247,11 +1838,15 @@ class PracticePage(QWidget):
         finally:
             self._return_keyboard_focus()
 
-    def _play_key(self, key: str, *, gain: float = 0.85, hold: float = 0.85) -> None:
-        """Sound a key through the synth; wrong and repeated keys are softer."""
+    def _play_key(self, key: str, *, gain: float = 0.85, hold: float = 0.85,
+                  velocity: float = 1.0) -> None:
+        """Sound a key through the synth; velocity picks the soft (L) or loud (H) key."""
         mixer = self._ensure_audio()
         if mixer is not None:
-            mixer.note_on(key, hold, gain)
+            try:
+                mixer.note_on(key, hold, gain, velocity=velocity)
+            except TypeError:                     # a test double from an older build
+                mixer.note_on(key, hold, gain)
 
     def _set_audio_hint(self, text: str = "") -> None:
         """Remember an audio problem and show the most useful hint."""
@@ -1293,6 +1888,10 @@ class PracticePage(QWidget):
         if audio is None or not text:
             return
         mixer = audio.mixer
+        gentle = getattr(mixer, "warm_keys_async", None)
+        if callable(gentle):
+            gentle(text)
+            return
         threading.Thread(target=mixer.warm_keys, args=(text,), name="practice-warm",
                          daemon=True).start()
 
@@ -1326,10 +1925,120 @@ class PracticePage(QWidget):
         self.meta_label.setText(summary)
         self.prompt_label.setText("Finished!")
         self.key_chips.set_keys(())
-        self._set_state("Every step is done. Press any key to play it, or try it once more.")
+        saved = self._save_record()
+        skipped = self._session.skipped_steps
+        if saved and skipped and self._title.strip() and self._session.whole_sheet:
+            word = "step" if skipped == 1 else "steps"
+            self._set_state(f"Finished with {skipped} {word} skipped, so this pass did not set "
+                            "a record. Play the whole song without skipping a step to set one.")
+        elif saved:
+            self._set_state("Every step is done. Press any key to play it, or try it once more.")
         self._refresh_stats()
         self._set_buttons(False)
         self._return_keyboard_focus()
+
+    # ---- records -------------------------------------------------------------
+
+    def _refresh_record(self) -> None:
+        """Show the saved best for the loaded Library song."""
+        label = getattr(self, "record_label", None)
+        if label is None:
+            return
+        name = self._title.strip()
+        record = self._records.get(name) if name else None
+        if not name:
+            label.setText("Load a song from the Library to keep its best score.")
+        elif record is None:
+            label.setText(f"No record yet for '{name}'. Finish a whole-song pass with no skipped "
+                          "steps to set one.")
+        else:
+            label.setText(record.summary())
+        button = getattr(self, "record_clear_btn", None)
+        if button is not None:
+            button.setVisible(bool(name and record is not None))
+            button.setEnabled(bool(name and record is not None))
+
+    def _save_record(self) -> bool:
+        """Store this finished pass when a Library song is loaded.
+
+        Only a clean whole-song pass with at least one real key press sets a
+        record: a range is a lesson score for that range, an all-skip pass would
+        say 100% without playing a note, and a skipped step means the hard part
+        was not played. The skip count still shows in the pass summary. The file
+        is written before the in-memory dictionary changes, so a failed write
+        cannot lose or fake a record.
+        """
+        name = self._title.strip()
+        if not name:
+            return True                         # a pasted sheet has no stable name
+        session = self._session
+        if session.attempted == 0:
+            return True
+        if session.skipped_steps:
+            return True                         # a best score needs every step played
+        if not session.whole_sheet:
+            return True
+        trial = dict(self._records)
+        practice_records.record_result(trial, name, session.accuracy, session.best_streak)
+        try:
+            practice_records.save(self._win._folder, trial)
+        except OSError as exc:
+            self._set_state(f"The practice record could not be saved: {exc}")
+            self._refresh_record()
+            return False
+        self._records = trial
+        self._refresh_record()
+        return True
+
+    def clear_record(self) -> None:
+        """Forget the loaded song's best score."""
+        name = self._title.strip()
+        if not name:
+            return
+        trial = dict(self._records)
+        if not practice_records.clear(trial, name):
+            return
+        try:
+            practice_records.save(self._win._folder, trial)
+        except OSError as exc:
+            self._set_state(f"The practice record could not be saved: {exc}")
+            return
+        self._records = trial
+        self._refresh_record()
+        self._set_state(f"Record cleared for '{name}'. The sheet is unchanged.")
+
+    def rename_record(self, old: str, new: str) -> None:
+        """Carry a record to the new name when the Library renames its song."""
+        old, new = old.strip(), new.strip()
+        if not old or not new or old == new:
+            return
+        trial = dict(self._records)
+        if not practice_records.rename(trial, old, new):
+            return
+        try:
+            practice_records.save(self._win._folder, trial)
+        except OSError as exc:
+            self._set_state(f"The practice record could not be saved: {exc}")
+            return
+        self._records = trial
+        if self._title.strip() == old:
+            self._title = new
+        self._refresh_record()
+
+    def forget_record(self, name: str) -> None:
+        """Remove a record when its Library song is deleted."""
+        name = name.strip()
+        if not name:
+            return
+        trial = dict(self._records)
+        if not practice_records.clear(trial, name):
+            return
+        try:
+            practice_records.save(self._win._folder, trial)
+        except OSError:
+            return                              # the song is gone; keep the app usable
+        self._records = trial
+        self._refresh_record()
 
     def _refresh_idle(self) -> None:
         self._running = False
@@ -1342,17 +2051,19 @@ class PracticePage(QWidget):
         if total:
             self.meta_label.setText(f"{total} practice steps ready.")
             self.prompt_label.setText("Ready when you are.")
-            self._set_state("Press Start practice to follow the sheet, or click any key to "
-                            "play it freely.")
+            self._set_state("Press Start practice to follow the sheet, or play freely on "
+                            "the piano.")
         else:
             self.meta_label.setText("No notes yet.")
             self.prompt_label.setText("Paste a sheet above.")
-            self._set_state("Click or press any key to hear it. Paste a sheet to learn a song; "
-                            "rests are skipped.")
+            self._set_state("Paste a sheet to learn a song; rests are skipped.")
         self._refresh_stats()
 
     def _set_buttons(self, running: bool) -> None:
         has_steps = bool(self._session.total)
+        hint = getattr(self, "play_hint", None)
+        if hint is not None:
+            hint.setVisible(not running)      # the next note is the prompt during a pass
         self.start_btn.setEnabled(bool(self._sheet_total) or running)
         self.listen_btn.setEnabled(running)
         self.skip_btn.setEnabled(running)

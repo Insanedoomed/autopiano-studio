@@ -7,6 +7,9 @@ The official PySide6 hooks collect the Qt plugins themselves (qwindows and the
 offscreen plugin), so nothing is hand-added here. The six demo songs are bundled
 as ``demos/``; ``paths.demo_dir()`` finds them in the onefile unpack folder
 (``sys._MEIPASS``) and ``install_demos`` copies them into the data folder once.
+The sound fonts in ``Piano_Sound`` (without cache or READ ME) are bundled as
+``Piano_Sound/``; ``piano_sound.install_bundled`` copies them into the user's
+folder on start and never overwrites their own files.
 """
 
 import sys
@@ -15,6 +18,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH)
 sys.path.insert(0, str(ROOT))
 import version                                    # noqa: E402  (the one version source)
+from tools.build_data import sound_datas          # noqa: E402
 
 VERSION_FILE = ROOT / "build" / "version_info.txt"
 VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -24,7 +28,7 @@ a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(ROOT / "tests" / "songs" / "*.txt"), "demos")],
+    datas=[(str(ROOT / "tests" / "songs" / "*.txt"), "demos")] + sound_datas(ROOT),
     hiddenimports=["PySide6.QtMultimedia"],
     hookspath=[],
     hooksconfig={},

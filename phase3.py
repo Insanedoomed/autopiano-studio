@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
+import audio
 import engine as eng
 import feel
 import focus_guard as fguard
@@ -27,6 +28,8 @@ import game_profiles
 import hotkey_ui
 import marks as mark_mod
 import midi_ui
+import paths
+import piano_sound
 import profiles as prof
 import safety
 import song_stats as stats
@@ -62,6 +65,7 @@ class Phase3Mixin:
         self._resume_at: tuple[int, str] | None = None
         self._play_mode = "cursor"
         self._tray = None
+        self._sound_waiting = False
         self._phase3_ready = True
         self._engine.guard = self._focus_ok        # checked before every step sends its keys
         self._build_phase3_timers()
@@ -73,6 +77,7 @@ class Phase3Mixin:
         self._refresh_game_profiles()
         if not self._safe_mode:
             self._build_tray()
+        self._sync_preview_caption()
         self.update_metronome()
 
     def _build_phase3_timers(self) -> None:
@@ -96,12 +101,78 @@ class Phase3Mixin:
         if self._hotkeys is not None and getattr(self._hotkeys, "supported", True):
             self._hotkey_watch.start()
 
+        self._hotkey_retry_left = 0
+        self._hotkey_retry = QTimer(self)               # a key another program owned is retried
+        self._hotkey_retry.setInterval(4000)
+        self._hotkey_retry.timeout.connect(self._retry_hotkeys)
+
         self._preview_audio_warned = False
         self._audio_failures = 0
         self._audio_watch = QTimer(self)                 # a stopped sink looks on but is silent
         self._audio_watch.setInterval(3000)
         self._audio_watch.timeout.connect(self._audio_watch_tick)
         self._audio_watch.start()
+
+        self._sound_wait_timer = QTimer(self)            # short settle after a sound switch
+        self._sound_wait_timer.setSingleShot(True)
+        self._sound_wait_timer.timeout.connect(self.end_sound_wait)
+
+        self._retro_warm_timer = QTimer(self)            # gentle Retro warm-up after a switch
+        self._retro_warm_timer.setSingleShot(True)
+        self._retro_warm_timer.setInterval(40)
+        self._retro_warm_timer.timeout.connect(self._warm_retro_now)
+
+        self._preview_sync_timer = QTimer(self)          # show another page's sound choice
+        self._preview_sync_timer.setSingleShot(True)
+        self._preview_sync_timer.timeout.connect(self._sync_preview_sound)
+
+    # ---- sound switch wait -----------------------------------------------------
+
+    def _set_test_buttons_waiting(self, waiting: bool) -> None:
+        """Disable Test beside Preview and in Practice while a sound gets ready."""
+        page = getattr(self, "practice_page", None)
+        buttons = ((getattr(self, "preview_test_btn", None), "Test"),
+                   (getattr(page, "sound_test_btn", None), "Test sound"))
+        for button, label in buttons:
+            if button is None:
+                continue
+            try:
+                button.setEnabled(not waiting)
+                button.setText("Wait" if waiting else label)
+            except RuntimeError:                     # the window is closing
+                pass
+
+    def _hold_sound_wait(self, delay_ms: int = 0) -> None:
+        """Block Test and Play; with a delay, wait that long before they work again."""
+        timer = getattr(self, "_sound_wait_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._sound_waiting = True
+        self._set_test_buttons_waiting(True)
+        if delay_ms > 0 and timer is not None:
+            timer.start(delay_ms)
+        self.update_preview_sound_status()
+
+    def begin_sound_wait(self) -> None:
+        """A sound switch started: block Test and Play until it is ready."""
+        self._hold_sound_wait()
+
+    def finish_sound_wait(self, delay_ms: int | None = None) -> None:
+        """The new sound is ready: wait a moment so old notes fade, then allow Test/Play."""
+        delay = piano_sound.SOUND_SETTLE_MS if delay_ms is None else max(0, int(delay_ms))
+        if delay <= 0:
+            self.end_sound_wait()
+            return
+        self._hold_sound_wait(delay)
+
+    def end_sound_wait(self) -> None:
+        """The settle time is over: Test and Play work again."""
+        timer = getattr(self, "_sound_wait_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._sound_waiting = False
+        self._set_test_buttons_waiting(False)
+        self.update_preview_sound_status()
 
     def _audio_watch_tick(self) -> None:
         """Reopen a Preview or metronome sink that Windows stopped behind our back."""
@@ -150,15 +221,85 @@ class Phase3Mixin:
             return True
         return False
 
+    def _ensure_sound_bank(self, name: str) -> tuple[bool, str]:
+        """Make sure every key of the chosen set has its recorded key.
+
+        Returns ``(True, "")`` when all 61 keys are ready, else ``(False, message)``
+        with what to do.  Preview and the Test chord share this one rule, so a
+        chosen key set can never quietly play the Retro synth instead.
+        """
+        if name == piano_sound.STUDIO or self._audio is None:
+            return True, ""
+        mixer = self._audio.mixer
+        counter = getattr(mixer, "sample_count", None)
+
+        def loaded_keys() -> int:
+            return int(counter()) if callable(counter) else 0
+
+        namer = getattr(mixer, "sample_set_name", None)
+
+        def bank_name() -> str:
+            try:
+                return str(namer() or "") if callable(namer) else ""
+            except Exception:
+                return ""
+
+        def ready_bank() -> bool:
+            # 61 keys of some other sound must never count as the chosen sound.
+            return loaded_keys() >= piano_sound.KEY_COUNT and bank_name() in ("", name)
+
+        if ready_bank():
+            return True, ""
+        loader = piano_sound.active_loader()
+        if loader is not None and getattr(loader, "running", False):
+            return False, (f"Loading {name}... It is ready when all "
+                           f"{piano_sound.KEY_COUNT} keys are loaded. Try again in a moment.")
+        found = next((s for s in piano_sound.find_sample_sets() if s.name == name), None)
+        keys_now = loaded_keys()
+        if found is not None and (keys_now == 0 or keys_now >= piano_sound.KEY_COUNT):
+            try:
+                piano_sound.load_sample_cache(mixer, found)
+            except Exception:
+                pass
+            if ready_bank():
+                return True, ""
+            page = getattr(self, "practice_page", None)
+            starter = getattr(page, "_start_samples", None)
+            if callable(starter):
+                starter(found)                       # the page shows the progress
+                if ready_bank():
+                    return True, ""
+                return False, (f"Loading {name}... Try again when all "
+                               f"{piano_sound.KEY_COUNT} keys are ready.")
+        return False, (f"{name} has {loaded_keys()} of {piano_sound.KEY_COUNT} keys. "
+                       f"Open Practice > Learning aids > Piano sound > Reload, then try again. "
+                       f"Preview never falls back to Retro.")
+
     def preview_ready(self) -> bool:
-        """Audio check before a run; a Preview run with no sound is canceled, not faked."""
-        if self.ensure_preview_audio():
-            return True
+        """Audio and sound check before a run; a Preview run with the wrong sound is canceled."""
+        if not self.ensure_preview_audio():
+            if self._switch is None or not getattr(self._switch, "use_preview", False):
+                return True                              # only the silent metronome is affected
+            error = self._audio.error if self._audio is not None else ""
+            self._set_diag((error + " " if error else "") +
+                           "Preview is on but the speakers are not available; no keys were sent.")
+            return False
         if self._switch is None or not getattr(self._switch, "use_preview", False):
-            return True                                  # only the silent metronome is affected
-        error = self._audio.error if self._audio is not None else ""
-        self._set_diag((error + " " if error else "") +
-                       "Preview is on but the speakers are not available; no keys were sent.")
+            return True
+        if self._audio is None:
+            return True
+        if getattr(self, "_sound_waiting", False):
+            self._set_diag("Sound changed. Wait a moment, then press Play.")
+            self.update_preview_sound_status()
+            return False
+        name = piano_sound.active_name()
+        if name == piano_sound.STUDIO:
+            return True
+        ready, message = self._ensure_sound_bank(name)
+        if ready:
+            return True
+        self._set_diag(message)
+        self.update_preview_sound_status()
         return False
 
     def _restore_phase3(self) -> None:
@@ -167,8 +308,15 @@ class Phase3Mixin:
         self.volume_slider.setValue(self._saved_volume())
         self.count_check.setChecked(self._prefs.flag("play/count_in"))
         self.focus_check.setChecked(self._prefs.flag("focus/enabled"))
-        self.preview_check.setChecked(self._prefs.flag("audio/preview"))
+        self._silent(self.preview_check,
+                     lambda: self.preview_check.setChecked(self._prefs.flag("audio/preview")))
         self.metro_check.setChecked(self._prefs.flag("audio/metronome"))
+        self._restore_metronome_beats()
+        # The switch is restored without its toggled signal, so apply the saved route
+        # too: otherwise the card says "Preview on" while the first run still sends
+        # keys to the game, and the first F2 press seems to do nothing.
+        if self._switch is not None:
+            self._switch.use_preview = bool(self.preview_check.isChecked())
         self.refresh_focus_hint()
 
     def _saved_volume(self) -> int:
@@ -180,9 +328,228 @@ class Phase3Mixin:
 
     # ---- preview + metronome -----------------------------------------------------
 
+    def _restore_metronome_beats(self) -> None:
+        """Restore the saved beats per bar (2/4, 3/4, 4/4 ...)."""
+        spin = getattr(self, "beats_spin", None)
+        if spin is None:
+            return
+        try:
+            value = int(float(self._prefs.text("audio/beats_per_bar", "4") or 4))
+        except (TypeError, ValueError):
+            value = 4
+        self._silent(spin, lambda: spin.setValue(max(spin.minimum(), min(spin.maximum(), value))))
+
+    def _metro_beats(self) -> int:
+        """The configured beats per bar (4 when the control is not built yet)."""
+        spin = getattr(self, "beats_spin", None)
+        return max(1, min(12, int(spin.value()))) if spin is not None else 4
+
+    def on_metronome_beats(self, value: int) -> None:
+        """The metronome's bar length changed: save it and use it now."""
+        value = max(1, min(12, int(value)))
+        self._prefs.set_text("audio/beats_per_bar", str(value))
+        if self._audio is not None and self.metro_check.isChecked():
+            bpm = self._metro_bpm or self._bpm_for(self._settings_from_ui().delay_ms)
+            self._audio.mixer.set_metronome(True, bpm, value)
+        self._set_diag(f"Metronome: {value} beat" + ("s" if value != 1 else "") + " per bar")
+
+    def _sync_preview_caption(self) -> None:
+        """Show Preview's state on the header strip, on every page."""
+        check = getattr(self, "preview_check", None)
+        strip = getattr(self, "chip_box", None)
+        if check is not None and strip is not None and hasattr(strip, "set_caption"):
+            strip.set_caption("preview", "Preview on" if check.isChecked() else "Preview")
+
+    # ---- the sound Preview plays ----------------------------------------------
+
+    def _sync_preview_sound(self) -> None:
+        """List the built-in piano and every key folder, and show the active one."""
+        combo = getattr(self, "preview_sound_combo", None)
+        if combo is None:
+            return
+        try:
+            self._preview_sound_busy = True
+            try:
+                combo.clear()
+                combo.addItem("Retro", piano_sound.STUDIO)
+                for found in piano_sound.find_sample_sets():
+                    combo.addItem(found.name, found.name)
+                index = combo.findData(piano_sound.active_name())
+                combo.setCurrentIndex(index if index >= 0 else 0)
+            finally:
+                self._preview_sound_busy = False
+            self.update_preview_sound_status()
+        except RuntimeError:
+            pass                                  # the window closed while the update waited
+
+    def update_preview_sound_status(self, message: str = "") -> None:
+        """Say, on the Play page, which sound Preview plays and how far a load is."""
+        label = getattr(self, "preview_sound_status", None)
+        if label is None:
+            return
+        name = piano_sound.active_name()
+        mixer = getattr(getattr(self, "_audio", None), "mixer", None)
+        counter = getattr(mixer, "sample_count", None)
+        count = int(counter()) if callable(counter) else 0
+        loader = piano_sound.active_loader()
+        if loader is None or not getattr(loader, "running", False):
+            loader = getattr(getattr(self, "practice_page", None), "_sound_loader", None)
+        loading = loader is not None and getattr(loader, "running", False)
+        if loading or (not count and name != piano_sound.STUDIO):
+            text = f"Loading {name}... Preview waits for all {piano_sound.KEY_COUNT} keys."
+        elif name == piano_sound.STUDIO:
+            text = "Preview uses Retro."
+        else:
+            text = f"Preview uses {name} ({count} of {piano_sound.KEY_COUNT} keys)."
+        if message:
+            text = f"{message} {text}"
+        if getattr(self, "_pending_start", None) is not None:
+            shown = "Retro" if name == piano_sound.STUDIO else name
+            text = f"Preparing {shown}... The run starts when its keys are ready."
+        if getattr(self, "_sound_waiting", False):
+            text = (f"{text} Wait for the keys before Test or Play." if loading
+                    else f"{text} Wait a moment, then press Test or Play.")
+        label.setText(text)
+        label.setVisible(bool(text))
+
+    def warm_retro_soon(self) -> None:
+        """Warm the Test chords and the open sheets gently after a tone change.
+
+        The settle wait after a sound switch gives the background worker a head
+        start, so Test and the first Play press answer at once instead of
+        building several notes on the window thread.
+        """
+        timer = getattr(self, "_retro_warm_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _warm_retro_now(self) -> None:
+        mixer = getattr(getattr(self, "_audio", None), "mixer", None)
+        warmer = getattr(mixer, "warm_keys_async", None)
+        if not callable(warmer) or piano_sound.active_name() != piano_sound.STUDIO:
+            return
+        # Test chord first, then the open sheets, capped so a huge sheet does
+        # not keep the background busy for many seconds without a Play press.
+        texts = ["".join(eng.CHROMATIC[i] for i in audio.TEST_KEYS
+                          if 0 <= i < len(eng.CHROMATIC))]
+        editor = getattr(self, "editor", None)
+        if editor is not None:
+            texts.append(editor.toPlainText())
+        sheet = getattr(getattr(self, "practice_page", None), "sheet_edit", None)
+        if sheet is not None:
+            texts.append(sheet.toPlainText())
+        valid = set(eng.CHROMATIC)
+        chars = list(dict.fromkeys(
+            ch for text in texts for ch in text if ch in valid))[:18]
+        if not chars:
+            return
+        try:
+            warmer("".join(chars))
+        except Exception:
+            pass
+
+    def on_sound_changed(self, _name: str = "") -> None:
+        """Another page picked a sound: show it here after the picker's signal returns."""
+        timer = getattr(self, "_preview_sync_timer", None)
+        if timer is None:
+            self._sync_preview_sound()
+        else:
+            timer.start()
+
+    def _preview_says(self, text: str) -> None:
+        """Show the same message on the Preview card and on the header strip."""
+        self.preview_sound_status.setText(text)
+        self.preview_sound_status.setVisible(True)
+        self._set_diag(text)
+
+    def on_preview_test(self) -> None:
+        """Play a short chord through the Preview path and name the key samples it used."""
+        if self._audio is None:
+            self._set_diag("Test chord: the audio output is not available.")
+            return
+        if getattr(self, "_sound_waiting", False):
+            self._preview_says("Sound changed. Wait a moment, then press Test.")
+            return
+        stopped = (self._engine.state != STOPPED
+                   or getattr(self, "_pending_start", None) is not None)
+        if stopped:
+            self.stop()          # the test chord is a standalone sound
+        self.cancel_count_in()
+        if not self._audio.running and not self._audio.start():
+            error = (getattr(self._audio, "error", "") or "").strip()
+            self._set_diag(f"Test chord: {error}" if error
+                           else "Test chord: the speakers are not available.")
+            return
+        mixer = self._audio.mixer
+        name = piano_sound.active_name()
+        ready, message = self._ensure_sound_bank(name)
+        if not ready:
+            self._preview_says(message)
+            return
+        setter = getattr(self._audio, "set_volume", None)
+        if callable(setter):
+            setter(self.volume_slider.value() / 100.0)
+        chord = "".join(eng.CHROMATIC[i] for i in (24, 28, 31))   # C4 E4 G4, a middle chord
+        backend = audio.SynthBackend(mixer)
+        backend.set_note_seconds(1.0)
+        for key in chord:
+            backend.key_down(key)
+        title = "Retro (the built-in piano)"
+        if name != piano_sound.STUDIO:
+            found = next((s for s in piano_sound.find_sample_sets() if s.name == name), None)
+            layer = mixer.sample_layer(eng.CHROMATIC.index(chord[0]))
+            layer_text = "soft (L)" if layer == "soft" else "loud (H)"
+            names: list[str] = []
+            if found is not None:
+                for key in chord:
+                    index = eng.CHROMATIC.index(key)
+                    soft = mixer.sample_layer(index) == "soft"
+                    label = found.sample_label(index, soft=soft)
+                    if label and label not in names:
+                        names.append(label)
+            title = (f"{name}, {layer_text} samples {', '.join(names)}" if names
+                     else f"{name}, {layer_text} keys")
+        message = ("Run stopped. " if stopped else "") + f"Test chord C E G: {title}."
+        self._preview_says(message)
+
+    def on_preview_sound(self, index: int) -> None:
+        """The Preview card's picker: Preview and Practice use this sound."""
+        if getattr(self, "_preview_sound_busy", False) or index < 0:
+            return
+        name = self.preview_sound_combo.itemData(index)
+        page = getattr(self, "practice_page", None)
+        if isinstance(name, str) and page is not None:
+            if self._engine.state != STOPPED:
+                # A new bank clears the live keys while it loads. Stop the run so no
+                # note can fall back to the Retro synth in the middle of the song.
+                self.stop()
+                self._set_diag("Sound changed: the run stopped. Press Play to hear it.")
+            page.choose_sound(name)
+
+    def on_preview_sound_folder(self) -> None:
+        """Open the sound folder from the Preview card."""
+        page = getattr(self, "practice_page", None)
+        opener = getattr(page, "_open_sound_folder", None)
+        if callable(opener):
+            opener()
+            return
+        piano_sound.ensure_folder()
+        paths.open_folder(piano_sound.folder())
+
+    def on_preview_sound_reload(self) -> None:
+        """Read Piano_Sound again from the Preview card (new fonts load at once)."""
+        page = getattr(self, "practice_page", None)
+        reloader = getattr(page, "_reload_piano_sound", None)
+        if callable(reloader):
+            reloader()
+        else:
+            self._sync_preview_sound()
+
     def on_preview(self, on: bool) -> None:
         """Preview mode: the sheet plays as sound through the speakers (no key is sent)."""
         self._prefs.set_flag("audio/preview", on)
+        self._sync_preview_caption()
+        self.cancel_pending_start()
         if self._engine.state != STOPPED:
             # No key may change hands in the middle of a step.  Stop the run once and
             # apply the switch as soon as it has released its keys, instead of making
@@ -195,6 +562,7 @@ class Phase3Mixin:
             if on:
                 self._silent(self.preview_check, lambda: self.preview_check.setChecked(False))
                 self._prefs.set_flag("audio/preview", False)
+                self._sync_preview_caption()
                 self._set_diag("Preview needs the audio output (QtMultimedia); keys still work.")
             return
         if on:
@@ -246,11 +614,12 @@ class Phase3Mixin:
     def restart_metronome(self) -> None:
         """Line the metronome's phase up with the start of a run."""
         if self._audio is not None and self._audio.running and self.metro_check.isChecked():
-            self._audio.mixer.restart_metronome()
             info = getattr(self, "_play_info", None)
             plan = getattr(info, "plan", None) if info is not None else None
             delays = getattr(plan, "step_delay_ms", ()) if plan is not None else ()
             self._metro_bpm = self._bpm_for(delays[0] if delays else self._settings_from_ui().delay_ms)
+            self._audio.mixer.set_metronome(True, self._metro_bpm, self._metro_beats())
+            self._audio.mixer.restart_metronome()
 
     def metro_follow(self, step) -> None:
         """Keep the clicks at the tempo of the step being played, tempo marks included."""
@@ -259,7 +628,7 @@ class Phase3Mixin:
         bpm = self._bpm_for(step.delay_ms)
         if abs(bpm - self._metro_bpm) > 0.05:            # only when a tempo change was crossed
             self._metro_bpm = bpm
-            self._audio.mixer.set_metronome(True, bpm, 4)
+            self._audio.mixer.set_metronome(True, bpm, self._metro_beats())
 
     def update_metronome(self) -> None:
         """Keep the metronome in step with the Tempo card (called on every tempo change)."""
@@ -269,7 +638,7 @@ class Phase3Mixin:
             return                                       # a run's own marks drive the clicks
         bpm = self._bpm_for(self._settings_from_ui().delay_ms)
         self._metro_bpm = bpm
-        self._audio.mixer.set_metronome(self.metro_check.isChecked(), bpm, 4)
+        self._audio.mixer.set_metronome(self.metro_check.isChecked(), bpm, self._metro_beats())
 
     def on_volume(self, value: int) -> None:
         """The Preview / metronome volume (0-100)."""
@@ -422,6 +791,7 @@ class Phase3Mixin:
         if ok and title:
             self.focus_target.setText(title.strip())
             self.on_focus_settings()
+            self._check_admin_hint()      # warn now, not only on the first Play
 
     # ---- tempo changes and bookmarks -------------------------------------------------
 
@@ -773,6 +1143,7 @@ class Phase3Mixin:
         """Put a converted MIDI (or a dropped .mid) into the editor."""
         self._saved_flags.pop(self.editor.toPlainText().strip(), None)
         self._loaded_filename = ""
+        self._reset_song_fields()                 # the old link, length and undo do not fit this sheet
         self.editor.setPlainText(result.sheet)
         self._taps.clear()                        # a new sheet is a new tap attempt
         if result.beat_div in (4, 8, 16):
@@ -807,7 +1178,9 @@ class Phase3Mixin:
         self._tray = tray_mod.build(self, self.theme.accent, {
             "Show window": self._tray_show,
             "Play / pause": self.toggle_pause,
+            "Stop": self.stop,
             "Preview": self.toggle_preview,
+            "Open songs folder": self.open_data_folder,
             "Quit": QApplication.quit})
 
     def _tray_show(self) -> None:

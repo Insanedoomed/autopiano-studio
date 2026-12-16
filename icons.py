@@ -386,6 +386,14 @@ def _search(p: QPainter, c: QColor) -> None:
     _line(p, 15, 15, 20, 20)
 
 
+def _globe(p: QPainter, c: QColor) -> None:
+    """A simple globe for a link that opens a website."""
+    _stroke(p, c)
+    p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+    p.drawEllipse(QPointF(12, 12), 4, 8.5)
+    _line(p, 3.5, 12, 20.5, 12)
+
+
 def _shuffle(p: QPainter, c: QColor) -> None:
     _stroke(p, c)
     _poly(p, 4, 7, 8, 7, 16, 17, 20, 17)
@@ -421,7 +429,7 @@ _ICONS: dict[str, Drawer] = {
     "edit": _edit, "archive": _archive, "queue": _queue, "pin": _pin, "eye": _eye, "move": _move,
     "layout_full": _layout_full, "layout_compact": _layout_compact, "layout_mini": _layout_mini,
     "hud": _hud, "tune": _tune, "star": _star, "star_fill": _star_fill, "history": _history,
-    "search": _search, "shuffle": _shuffle, "tag": _tag, "practice": _practice,
+    "search": _search, "globe": _globe, "shuffle": _shuffle, "tag": _tag, "practice": _practice,
 }
 
 ICON_NAMES: tuple[str, ...] = tuple(_ICONS)

@@ -13,6 +13,9 @@ File layout (CRLF text, one ``.txt`` per song in the app folder)::
     humanize: 15
     strum: 10
     spaces: 1              <- only when a site sheet's spaces separate notes
+    source: https://...    <- optional: the SheetMusicGo song link
+    length: 1:29           <- optional: the site's Match length
+    note: intro is quiet  <- optional: your own note about the song
     ---MUSIC---
     <sheet>
 
@@ -38,6 +41,10 @@ import paths
 from engine import bpm_to_ms, ms_to_bpm, musical_division, round_half_up
 
 MARKER = "---MUSIC---"
+SOURCE_KEY = "source"
+LENGTH_KEY = "length"
+NOTE_KEY = "note"
+MAX_NOTE = 200
 RECOVERY_NAME = "autorecovery_state.tmp"
 BACKUP_DIR = "Backup_Archive"
 FORMAT_VERSION = "2"
