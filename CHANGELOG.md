@@ -1,6 +1,6 @@
 # Changelog
 
-## V1.6 - 2026-12-12 (local build; not published)
+## V1.6 - 2026-12-12
 
 ### More ways to find, shape and learn a song
 
