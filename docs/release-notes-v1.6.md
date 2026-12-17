@@ -2,11 +2,11 @@
 
 V1.6 adds a faster way to find things, a piano sound that ships inside the app, and more ways to shape and learn a song. Everything from V1.5 is still here.
 
-![Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-window.png)
+![Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-window.png)
 
-![Auto Piano Studio V1.6, the Practice page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-practice.png)
+![Auto Piano Studio V1.6, the Practice page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-practice.png)
 
-![The Practice game HUD: C4 + G4 and its two key caps](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-practice-hud.png)
+![The Practice game HUD: C4 + G4 and its two key caps](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-practice-hud.png)
 
 ## Highlights
 
@@ -27,17 +27,17 @@ V1.6 adds a faster way to find things, a piano sound that ships inside the app, 
 ## More screenshots
 
 <p>
-  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png" width="49%" alt="The Play page: sheet editor, transport and Song card"></a>
-  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-library.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-library.png" width="49%" alt="The Library page: songs, queue and setlists"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot.png" width="49%" alt="The Play page: sheet editor, transport and Song card"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-library.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-library.png" width="49%" alt="The Library page: songs, queue and setlists"></a>
 </p>
 
 <p>
-  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-studio.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-studio.png" width="49%" alt="The Studio page: humanize, pitch, chords and Preview"></a>
-  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-appearance.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-appearance.png" width="49%" alt="The Appearance page: themes, layout and the HUD"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-studio.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-studio.png" width="49%" alt="The Studio page: humanize, pitch, chords and Preview"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-appearance.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-appearance.png" width="49%" alt="The Appearance page: themes, layout and the HUD"></a>
 </p>
 
 <p>
-  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-hotkeys.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page: every global hotkey and the safe preset"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-hotkeys.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/445e521c2601d45a804e2f31d20f3b20bd41eff6/docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page: every global hotkey and the safe preset"></a>
 </p>
 
 Older versions and their installers stay available in the
