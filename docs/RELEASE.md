@@ -113,7 +113,8 @@ own install/uninstall in a temp folder, writes `SHA256SUMS.txt` and creates the 
 the tag with all four files (needs `permissions: contents: write`, already set). The `release` job runs `gh release create --verify-tag`, which checks that the tag exists on GitHub.
 
 The `release` job waits for approval in the `release` environment; approve it in **Actions** so the
-upload can start.
+upload can start. For V1.6, CI did not upload the files: the `release` job was cancelled and the
+assets were uploaded by hand; see the `dist-v16` note in section 2.
 
 Use `docs/release-notes-v1.6.md` as the notes for V1.6; a new tag without a matching file gets GitHub's
 generated notes. Review the release at *Releases* afterwards; the attached `SHA256SUMS.txt` has the
