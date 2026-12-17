@@ -2,6 +2,12 @@
 
 V1.6 adds a faster way to find things, a piano sound that ships inside the app, and more ways to shape and learn a song. Everything from V1.5 is still here.
 
+![Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-window.png)
+
+![Auto Piano Studio V1.6, the Practice page](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-practice.png)
+
+![The Practice game HUD: C4 + G4 and its two key caps](https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-practice-hud.png)
+
 ## Highlights
 
 * **Ctrl+K command palette.** One search box for every page, the main actions and every Library song. Type a few letters, use Up/Down, press Enter. The search icon beside the theme chip opens it too.
@@ -17,6 +23,25 @@ V1.6 adds a faster way to find things, a piano sound that ships inside the app, 
 * **Browse SheetMusicGo.** **Browse** opens the site, **Paste** reads its Copy text as written, and **Open** opens one song link. **Paste timing** fills Target BPM and Match length, with **Undo** to restore them. The link and length are saved in the song header.
 * **F2 and the F-keys stay reliable.** A key another program owns is retried for about a minute and reports when it works again, and **Retry keys** on the Hotkeys page tries again. F-keys also work while the window has the focus. Preview says **Preview on** on every page, and the administrator warning checks the picked game.
 * **Smaller helpers.** **Load a random song** in the palette; **Stop** and **Open songs folder** in the tray menu; a click-to-play hint under the Practice piano.
+
+## More screenshots
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot.png" width="49%" alt="The Play page: sheet editor, transport and Song card"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-library.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-library.png" width="49%" alt="The Library page: songs, queue and setlists"></a>
+</p>
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-studio.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-studio.png" width="49%" alt="The Studio page: humanize, pitch, chords and Preview"></a>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-appearance.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-appearance.png" width="49%" alt="The Appearance page: themes, layout and the HUD"></a>
+</p>
+
+<p>
+  <a href="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-hotkeys.png"><img src="https://raw.githubusercontent.com/Insanedoomed/autopiano-studio/main/docs/screenshot-hotkeys.png" width="49%" alt="The Hotkeys page: every global hotkey and the safe preset"></a>
+</p>
+
+Older versions and their installers stay available in the
+[version history](https://github.com/Insanedoomed/autopiano-studio/blob/main/docs/VERSIONS.md).
 
 ## Download
 

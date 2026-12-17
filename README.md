@@ -12,7 +12,7 @@ palette, a library with setlists and version history, MIDI import and an editor.
 [![Security policy](https://img.shields.io/badge/security-policy-2ea043)](SECURITY.md)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
-<a href="docs/screenshot-window.png"><img src="docs/screenshot-window.png" alt="Auto Piano Studio V1.5 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap"></a>
+<a href="docs/screenshot-window.png"><img src="docs/screenshot-window.png" alt="Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap"></a>
 
 ## Watch the walkthrough
 
@@ -73,17 +73,17 @@ Windows 10 or 11, 64-bit. No administrator rights, no internet connection, no Py
 Six pages, one window. These captures use the Stealth theme.
 
 <p>
-  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="100%" alt="The Play page in V1.5: the sheet editor, the transport and the Song card"></a>
+  <a href="docs/screenshot.png"><img src="docs/screenshot.png" width="100%" alt="The Play page in V1.6: the sheet editor, the transport and the Song card"></a>
 </p>
 
 **Play**: paste or import a sheet, set the timing on the Song card, then press Play. The same sheet
 can go to Practice, where the app waits for every key.
 
 <p>
-  <a href="docs/screenshot-practice.png"><img src="docs/screenshot-practice.png" width="100%" alt="The Practice page in V1.5: the sheet prompt, the on-screen piano, the You pressed row and the progress, range and Learning aids cards"></a>
+  <a href="docs/screenshot-practice.png"><img src="docs/screenshot-practice.png" width="100%" alt="The Practice page in V1.6: the sheet prompt, the on-screen piano, the You pressed row and the progress, range and Learning aids cards"></a>
 </p>
 
-**Practice** (V1.5): load a song from the Library or paste a sheet, press Start practice, and play
+**Practice**: load a song from the Library or paste a sheet, press Start practice, and play
 the lit keys. Click a key on the on-screen piano if you prefer the mouse. The app waits for every
 note, so the same sheet that plays the game can teach it. Every key you press sounds through the
 Preview synth, right or wrong; a wrong key is softer. Keys you press in the game stay silent here,
