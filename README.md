@@ -12,7 +12,7 @@ palette, a library with setlists and version history, MIDI import and an editor.
 [![Security policy](https://img.shields.io/badge/security-policy-2ea043)](SECURITY.md)
 ![Windows 10 / 11, 64-bit](https://img.shields.io/badge/windows-10%20%7C%2011%20x64-0078d4)
 
-<a href="docs/screenshot-window.png"><img src="docs/screenshot-window.png" alt="Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap"></a>
+<a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="Auto Piano Studio V1.6 in the Stealth theme: the whole window, the theme-coloured title bar and the F11 Full screen cap"></a>
 
 ## Watch the walkthrough
 

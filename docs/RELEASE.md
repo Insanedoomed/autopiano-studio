@@ -23,9 +23,9 @@ and replace `Insanedoomed/autopiano-studio` in `version.py`, `README.md`, `INSTA
 `docs/release-notes-v1.6.md` and `.github/ISSUE_TEMPLATE/config.yml`.
 
 The README screenshots in `docs/` use the Stealth theme. Play, Practice, Library, Studio,
-Appearance and Hotkeys are real V1.6 captures (about 1600 x 870); `screenshot-window.png` is the
-Play capture, which shows the title bar and the F11 Full screen cap. The Practice HUD is an
-offscreen render (468 x 158). Replace them after a visible UI change.
+Appearance and Hotkeys are real V1.6 captures (about 1600 x 870); the Play capture also shows the
+whole window, the title bar and the F11 Full screen cap. The Practice HUD is an offscreen render
+(468 x 158). Replace them after a visible UI change.
 `tools/make_screenshots.py` renders Play and Library offscreen for a quick check, but offscreen
 text can miss the real font unless the Windows fonts are registered first.
 
